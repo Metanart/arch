@@ -34,10 +34,13 @@ async function throwOwnershipError(taskId: string, workerId: string): Promise<ne
       message: `Task ${taskId} is not owned by worker ${workerId}`
     })
   }
+  // Сюда же попадает узкое окно «задача была потеряна и переполучена этим же
+  // воркером между неудавшимся UPDATE и диагностическим чтением» — тогда
+  // наблюдаемый статус может быть даже RUNNING, поэтому формулировка обтекаемая
   throw new AppError({
     ...appContext,
     code: 'TASK_NOT_RUNNING',
-    message: `Task ${taskId} is not RUNNING (status: ${taskDto.status})`
+    message: `Task ${taskId} conditional update failed (observed status: ${taskDto.status})`
   })
 }
 

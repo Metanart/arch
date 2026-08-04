@@ -76,6 +76,12 @@ export class TasksOrchestrator implements ITasksOrchestrator {
     this.pollIntervalMs = options.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS
     this.leaseDurationMs = options.leaseDurationMs ?? DEFAULT_LEASE_DURATION_MS
     this.heartbeatIntervalMs = options.heartbeatIntervalMs ?? DEFAULT_HEARTBEAT_INTERVAL_MS
+    // Осознанный компромисс: один workerId на все in-flight задачи. Если lease
+    // истечёт у ещё исполняющейся задачи и её переполучит этот же процесс,
+    // ownership-check не отличит «зомби»-исполнение от нового — завершение зомби
+    // будет принято. При однопроцессной архитектуре и документированной
+    // at-least-once семантике это приемлемо; закрывается per-dispatch токеном
+    // в takenBy, если когда-нибудь понадобится строже.
     this.workerId = options.workerId ?? `orchestrator:${process.pid}`
   }
 
