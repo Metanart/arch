@@ -144,13 +144,22 @@ export class TasksWorkflowService implements ITasksWorkflowService {
     if (derivedStatus !== workflow.status) {
       await TasksWorkflowRepo.update({ id: workflowId, status: derivedStatus })
     }
+    // Активируем на каждом FAILED-пересчёте, а не только на переходе:
+    // идемпотентно, и закрывает окно «упали между записью статуса и активацией»
+    if (derivedStatus === STATUS.FAILED) {
+      await TaskRepo.activateFinalizersByWorkflowId(workflowId, new Date())
+    }
     return derivedStatus
   }
 
   async cancelWorkflow(workflowId: string): Promise<void> {
     const workflow = await TasksWorkflowRepo.getByIdOrNull(workflowId)
     ensureWorkflowFound(workflow, workflowId)
+    // Финализаторы не отменяются, а активируются — уборка должна пройти
+    // и после отмены. Завершившийся позже финализатор статус не изменит:
+    // recomputeWorkflowStatus не пересчитывает CANCELED workflow
     await TaskRepo.cancelActiveTasksByWorkflowId(workflowId, new Date())
+    await TaskRepo.activateFinalizersByWorkflowId(workflowId, new Date())
     await TasksWorkflowRepo.update({ id: workflowId, status: STATUS.CANCELED })
   }
 

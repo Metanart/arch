@@ -67,6 +67,8 @@ export interface ITaskService {
     predictedWeight?: number
     maxAttempts?: number
     dependsOnTaskIds?: string[]
+    /** финализатор: активируется при FAILED/CANCELED workflow */
+    isFinalizer?: boolean
   }): Promise<TTaskServerDTO>
 
   createTasksBatch(input: {
@@ -80,6 +82,8 @@ export interface ITaskService {
       dependsOnTaskIds?: string[]
       /** зависимости от задач этого же батча (только строго меньшие индексы) */
       dependsOnIndexes?: number[]
+      /** финализатор: активируется при FAILED/CANCELED workflow */
+      isFinalizer?: boolean
     }>
   }): Promise<TTaskServerDTO[]>
 
@@ -149,6 +153,7 @@ export class TaskService implements ITaskService {
     predictedWeight?: number
     maxAttempts?: number
     dependsOnTaskIds?: string[]
+    isFinalizer?: boolean
   }): Promise<TTaskServerDTO> {
     return TaskRepo.createTaskWithDependencies({
       workflowId: input.workflowId,
@@ -157,7 +162,8 @@ export class TaskService implements ITaskService {
       priority: input.priority,
       predictedWeight: input.predictedWeight,
       maxAttempts: input.maxAttempts,
-      dependsOnTaskIds: input.dependsOnTaskIds
+      dependsOnTaskIds: input.dependsOnTaskIds,
+      isFinalizer: input.isFinalizer
     })
   }
 
@@ -171,6 +177,7 @@ export class TaskService implements ITaskService {
       maxAttempts?: number
       dependsOnTaskIds?: string[]
       dependsOnIndexes?: number[]
+      isFinalizer?: boolean
     }>
   }): Promise<TTaskServerDTO[]> {
     return TaskRepo.createTasksBatch({
@@ -182,7 +189,8 @@ export class TaskService implements ITaskService {
         predictedWeight: taskInput.predictedWeight,
         maxAttempts: taskInput.maxAttempts,
         dependsOnTaskIds: taskInput.dependsOnTaskIds,
-        dependsOnIndexes: taskInput.dependsOnIndexes
+        dependsOnIndexes: taskInput.dependsOnIndexes,
+        isFinalizer: taskInput.isFinalizer
       }))
     })
   }

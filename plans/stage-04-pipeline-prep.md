@@ -1,6 +1,6 @@
 # Stage 4 — Pipeline Infrastructure Prep (gap closing for Stage 5)
 
-**Status:** in progress — sections A, B, C, E, F, G done (2026-08-04); D remaining
+**Status:** done (2026-08-04) — all sections A–G implemented, DoD checklist complete
 **Depends on:** Stage 3 (orchestrator), progress protocol (already merged)
 **Blocks:** Stage 5 (pipeline tasks), indirectly Stage 6 (scanner integration)
 
@@ -129,7 +129,7 @@ progress — **documented limitation**. The stage-5 `EXTRACT_ARCHIVE` executor
 must emit timer-based step progress ("extracting…") while the CLI runs so the
 watchdog reset keeps long rar extractions alive. No adapter change here.
 
-### D. Workflow finalizer mechanism (`Tasks` domain)
+### D. Workflow finalizer mechanism (`Tasks` domain) — DONE
 
 Generic "run-on-terminal-workflow" support, payload/type-agnostic (the Tasks
 domain must not know what `CLEANUP_TEMP` is):
@@ -156,6 +156,18 @@ domain must not know what `CLEANUP_TEMP` is):
    (called outside the orchestrator) are picked up by the poll tick — up to
    `pollIntervalMs` (1 s) latency, acceptable; the stage-6 orchestrator handle
    will remove even that.
+
+Implementation notes:
+
+- activation lives in `TaskRepo.activateFinalizersByWorkflowId(workflowId, now)`
+  — dependency delete + status update in one transaction (risk #2); touches
+  only `PENDING`/`PAUSED` finalizers (`RUNNING` is already executing, terminal
+  ones stay put), also resets `takenBy`/`leaseUntil`;
+- `recomputeWorkflowStatus` activates on **every** FAILED recompute, not only
+  on the transition — idempotent, and closes the crash window between the
+  status write and activation;
+- `cancelActiveTasksByWorkflowId` now skips finalizers (`isFinalizer: false`
+  in the WHERE).
 
 ### E. Path normalization helper (`Shared/utils`) — DONE
 
@@ -291,7 +303,7 @@ Integration (in-memory DB, mocked worker manager — same harness as
 - [x] `moveDirectory` / `removeDirectory` / `getFreeSpace` in
       `FileSystemAdapter` with tests, including EXDEV fallback.
 - [x] Zip extraction reports per-entry progress via `onProgress`.
-- [ ] Finalizer tasks run on workflow `FAILED` and `CANCELED`, verified by
+- [x] Finalizer tasks run on workflow `FAILED` and `CANCELED`, verified by
       integration tests; happy path untouched.
 - [x] `toPathKey` / `normalizeFsPath` helpers in `Shared/utils` with win32
       tests (exported via `Shared/utils/public-api.ts`).
@@ -299,4 +311,4 @@ Integration (in-memory DB, mocked worker manager — same harness as
       `TasksWorkflowEntity.archivePath` + `hasActiveByArchivePath` ready for
       stages 5–6.
 - [x] Worker manager payload cast removed.
-- [ ] Full suite green, typecheck (server/client/bridge) clean, lint clean.
+- [x] Full suite green, typecheck (server/client/bridge) clean, lint clean.

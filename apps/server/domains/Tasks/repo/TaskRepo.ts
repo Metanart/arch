@@ -145,6 +145,8 @@ async function requeueExpiredLeases(now: Date): Promise<number> {
   return result.affected ?? 0
 }
 
+/** Отменяет активные задачи workflow, кроме финализаторов — их отмена
+ * оставила бы temp-каталоги неубранными (финализаторы активируются отдельно) */
 async function cancelActiveTasksByWorkflowId(
   workflowId: string,
   canceledAt: Date
@@ -153,6 +155,7 @@ async function cancelActiveTasksByWorkflowId(
   const result = await taskRepository.update(
     {
       workflowId,
+      isFinalizer: false,
       status: In([STATUS.PENDING, STATUS.RUNNING, STATUS.PAUSED])
     },
     {
@@ -165,6 +168,35 @@ async function cancelActiveTasksByWorkflowId(
   return result.affected ?? 0
 }
 
+/**
+ * Активация финализаторов workflow: снять зависимости и перевести в PENDING,
+ * чтобы планировщик забрал их немедленно. Затрагивает только PENDING/PAUSED
+ * финализаторы (RUNNING уже исполняется, терминальные не трогаем) — повторный
+ * вызов идемпотентен. Снятие зависимостей и смена статуса — одна транзакция.
+ */
+async function activateFinalizersByWorkflowId(workflowId: string, now: Date): Promise<number> {
+  return getDataSource().transaction(async (entityManager) => {
+    const taskRepository = entityManager.getRepository(TaskEntity)
+    const taskDependencyRepository = entityManager.getRepository(TaskDependencyEntity)
+    const finalizers = await taskRepository.find({
+      select: ['id'],
+      where: {
+        workflowId,
+        isFinalizer: true,
+        status: In([STATUS.PENDING, STATUS.PAUSED])
+      }
+    })
+    if (finalizers.length === 0) return 0
+    const finalizerIds = finalizers.map((finalizer) => finalizer.id)
+    await taskDependencyRepository.delete({ taskId: In(finalizerIds) })
+    await taskRepository.update(
+      { id: In(finalizerIds) },
+      { status: STATUS.PENDING, takenBy: null, leaseUntil: null, nextRunAt: now }
+    )
+    return finalizerIds.length
+  })
+}
+
 type CreateTaskWithDependenciesInput = {
   workflowId: string
   type: TTaskType
@@ -173,6 +205,7 @@ type CreateTaskWithDependenciesInput = {
   predictedWeight?: number
   maxAttempts?: number
   dependsOnTaskIds?: string[]
+  isFinalizer?: boolean
 }
 
 async function createTaskWithDependencies(
@@ -189,6 +222,7 @@ async function createTaskWithDependencies(
       priority: input.priority ?? 0,
       predictedWeight: input.predictedWeight ?? 0,
       maxAttempts: input.maxAttempts ?? 3,
+      isFinalizer: input.isFinalizer ?? false,
       nextRunAt: new Date()
     }
     const savedTask = await taskRepository.save(taskRepository.create(taskPayload))
@@ -209,6 +243,7 @@ type CreateTasksBatchTaskInput = {
   priority?: number
   predictedWeight?: number
   maxAttempts?: number
+  isFinalizer?: boolean
   dependsOnTaskIds?: string[]
   /**
    * Зависимости от задач этого же батча по индексу. Разрешены только строго
@@ -253,6 +288,7 @@ async function createTasksBatch(input: CreateTasksBatchInput): Promise<TTaskServ
     priority: taskInput.priority ?? 0,
     predictedWeight: taskInput.predictedWeight ?? 0,
     maxAttempts: taskInput.maxAttempts ?? 3,
+    isFinalizer: taskInput.isFinalizer ?? false,
     nextRunAt: now
   }))
   return getDataSource().transaction(async (entityManager) => {
@@ -292,6 +328,7 @@ export const TaskRepo = {
   requeueRunningTasks,
   requeueExpiredLeases,
   cancelActiveTasksByWorkflowId,
+  activateFinalizersByWorkflowId,
   createTaskWithDependencies,
   createTasksBatch,
   update: updateTask,

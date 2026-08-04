@@ -9,6 +9,7 @@ import { appEntities, createTestDataSource } from '@/Shared/database'
 import { TaskDependencyEntity } from '../entities/TaskDependencyEntity'
 import { TaskEntity } from '../entities/TaskEntity'
 import { TasksWorkflowEntity } from '../entities/TasksWorkflowEntity'
+import { TaskDependencyRepo } from '../repo/TaskDependencyRepo'
 import { TaskRepo } from '../repo/TaskRepo'
 import { TaskDependencyService } from '../services/TaskDependencyService'
 import { TaskService } from '../services/TaskService'
@@ -144,13 +145,15 @@ describe('TasksOrchestrator', () => {
     dependsOnTaskIds?: string[]
     maxAttempts?: number
     payload?: unknown
+    isFinalizer?: boolean
   }) {
     return taskService.createTask({
       workflowId: workflow.id,
       type: TASK_TYPE.EXTRACT_ARCHIVE,
       payload: input.payload ?? {},
       maxAttempts: input.maxAttempts,
-      dependsOnTaskIds: input.dependsOnTaskIds
+      dependsOnTaskIds: input.dependsOnTaskIds,
+      isFinalizer: input.isFinalizer
     })
   }
 
@@ -461,5 +464,115 @@ describe('TasksOrchestrator', () => {
     )
     expect(completeSpy).toHaveBeenCalledTimes(1)
     completeSpy.mockRestore()
+  })
+
+  describe('finalizers', () => {
+    it('activates the finalizer when a mid-pipeline task terminally fails; workflow stays FAILED', async () => {
+      const main = await createTask({ maxAttempts: 1 })
+      const finalizer = await createTask({ dependsOnTaskIds: [main.id], isFinalizer: true })
+
+      await makeOrchestrator(1).start()
+      await vi.waitFor(() => expect(workerManager.dispatchedIds()).toContain(main.id), {
+        timeout: 2000
+      })
+
+      await workerManager.rejectTask(main.id, new Error('fatal'))
+
+      // финализатор активирован (зависимости сняты) и исполнен оркестратором
+      await vi.waitFor(() => expect(workerManager.dispatchedIds()).toContain(finalizer.id), {
+        timeout: 2000
+      })
+      const strippedDeps = await TaskDependencyRepo.getDependencyTaskIdsByTaskId(finalizer.id)
+      expect(strippedDeps).toEqual([])
+
+      await workerManager.resolveTask(finalizer.id)
+
+      await vi.waitFor(
+        async () => {
+          expect((await taskService.getTaskById(finalizer.id))?.status).toBe(STATUS.COMPLETED)
+          expect((await workflowService.getWorkflowById(workflow.id))?.status).toBe(STATUS.FAILED)
+        },
+        { timeout: 2000 }
+      )
+    })
+
+    it('cancelWorkflow cancels non-finalizer tasks, the finalizer runs; workflow stays CANCELED', async () => {
+      const main = await createTask({})
+      const blocked = await createTask({ dependsOnTaskIds: [main.id] })
+      const finalizer = await createTask({ dependsOnTaskIds: [blocked.id], isFinalizer: true })
+
+      // 2 воркера: отменённая main в моке «занимает» воркера до конца теста
+      await makeOrchestrator(2).start()
+      await vi.waitFor(() => expect(workerManager.dispatchedIds()).toContain(main.id), {
+        timeout: 2000
+      })
+
+      await workflowService.cancelWorkflow(workflow.id)
+
+      expect((await taskService.getTaskById(main.id))?.status).toBe(STATUS.CANCELED)
+      expect((await taskService.getTaskById(blocked.id))?.status).toBe(STATUS.CANCELED)
+
+      // финализатор не отменён, а активирован; подобран poll-тиком
+      await vi.waitFor(() => expect(workerManager.dispatchedIds()).toContain(finalizer.id), {
+        timeout: 2000
+      })
+      await workerManager.resolveTask(finalizer.id)
+
+      await vi.waitFor(
+        async () => {
+          expect((await taskService.getTaskById(finalizer.id))?.status).toBe(STATUS.COMPLETED)
+          expect((await workflowService.getWorkflowById(workflow.id))?.status).toBe(STATUS.CANCELED)
+        },
+        { timeout: 2000 }
+      )
+    })
+
+    it('happy path unchanged: finalizer is an ordinary DAG tail, workflow COMPLETED', async () => {
+      const main = await createTask({})
+      const finalizer = await createTask({ dependsOnTaskIds: [main.id], isFinalizer: true })
+
+      await makeOrchestrator(1).start()
+      await vi.waitFor(() => expect(workerManager.dispatchedIds()).toContain(main.id), {
+        timeout: 2000
+      })
+      await workerManager.resolveTask(main.id)
+
+      await vi.waitFor(() => expect(workerManager.dispatchedIds()).toContain(finalizer.id), {
+        timeout: 2000
+      })
+      // штатный путь: зависимость разрешилась завершением main, а не активацией
+      await workerManager.resolveTask(finalizer.id)
+
+      await vi.waitFor(
+        async () => {
+          expect((await workflowService.getWorkflowById(workflow.id))?.status).toBe(
+            STATUS.COMPLETED
+          )
+        },
+        { timeout: 2000 }
+      )
+    })
+
+    it('double recompute on a FAILED workflow does not duplicate activation or flip statuses', async () => {
+      const main = await createTask({ maxAttempts: 1 })
+      const finalizer = await createTask({ dependsOnTaskIds: [main.id], isFinalizer: true })
+      await TaskRepo.update({ id: main.id, status: STATUS.FAILED })
+
+      const first = await workflowService.recomputeWorkflowStatus(workflow.id)
+      expect(first).toBe(STATUS.FAILED)
+      expect((await taskService.getTaskById(finalizer.id))?.status).toBe(STATUS.PENDING)
+      expect(await TaskDependencyRepo.getDependencyTaskIdsByTaskId(finalizer.id)).toEqual([])
+
+      const second = await workflowService.recomputeWorkflowStatus(workflow.id)
+      expect(second).toBe(STATUS.FAILED)
+      expect((await taskService.getTaskById(finalizer.id))?.status).toBe(STATUS.PENDING)
+
+      // завершённый финализатор повторный пересчёт не воскрешает
+      await TaskRepo.update({ id: finalizer.id, status: STATUS.COMPLETED })
+      const third = await workflowService.recomputeWorkflowStatus(workflow.id)
+      expect(third).toBe(STATUS.FAILED)
+      expect((await taskService.getTaskById(finalizer.id))?.status).toBe(STATUS.COMPLETED)
+      expect((await workflowService.getWorkflowById(workflow.id))?.status).toBe(STATUS.FAILED)
+    })
   })
 })

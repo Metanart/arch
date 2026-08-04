@@ -12,6 +12,7 @@ const TaskSchema = z.object({
   payload: z.unknown(),
   priority: z.number(),
   predictedWeight: z.number(),
+  isFinalizer: z.boolean(),
   takenBy: z.string().nullable(),
   leaseUntil: z.date().nullable(),
   attempts: z.number(),
@@ -52,7 +53,8 @@ const CreateTaskBaseSchema = z.object({
   priority: z.number().optional(),
   predictedWeight: z.number().optional(),
   maxAttempts: z.number().optional(),
-  nextRunAt: z.date().optional()
+  nextRunAt: z.date().optional(),
+  isFinalizer: z.boolean().optional()
 })
 
 export const TaskServerSchema = TaskSchema

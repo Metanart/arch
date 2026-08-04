@@ -37,6 +37,14 @@ export class TaskEntity extends BaseEntity {
   @Column({ type: 'float', default: 0 })
   predictedWeight!: number
 
+  /**
+   * Финализатор: активируется при FAILED/CANCELED workflow (зависимости
+   * снимаются, задача уходит в PENDING). Tasks-домен не знает семантику
+   * конкретного типа — флаг ставит создатель workflow (например, CLEANUP_TEMP)
+   */
+  @Column({ type: 'boolean', default: false })
+  isFinalizer!: boolean
+
   @Column({ type: 'varchar', nullable: true })
   takenBy!: string | null
 
