@@ -1,6 +1,6 @@
 # Stage 4 — Pipeline Infrastructure Prep (gap closing for Stage 5)
 
-**Status:** planned
+**Status:** in progress — sections B, C, E done (2026-08-04); A, D, F, G remaining
 **Depends on:** Stage 3 (orchestrator), progress protocol (already merged)
 **Blocks:** Stage 5 (pipeline tasks), indirectly Stage 6 (scanner integration)
 
@@ -67,7 +67,7 @@ Extend `createTasksBatch` task input with **intra-batch references**:
   with `dependsOnTaskIds` into one dependency insert;
 - `TaskService.createTasksBatch` passes the field through unchanged.
 
-### B. Directory operations + free space (`Shared/adapters/FileSystemAdapter`)
+### B. Directory operations + free space (`Shared/adapters/FileSystemAdapter`) — DONE
 
 1. `moveDirectory(source, destination)` — `rename` first; on `EXDEV` fall back
    to `fs.cp(source, destination, { recursive: true })` + recursive remove of
@@ -80,7 +80,18 @@ Extend `createTasksBatch` task input with **intra-batch references**:
 3. `getFreeSpace(dirPath)` — `fs.statfs` (`bavail * bsize`); returns bytes.
    Callers (stage-5 executors) compare against archive/tree size themselves.
 
-### C. Per-entry ZIP extraction progress (`Shared/adapters/ZipAdapter`)
+Implemented with two additions beyond the original spec (post-review):
+
+- **existing destination is forbidden** in `moveDirectory` (checked up front) —
+  otherwise rename fails while the EXDEV `cp` fallback would silently merge,
+  i.e. behavior would depend on whether source/destination share a volume;
+  the fallback also passes `force: false, errorOnExist: true` as a race guard;
+- **partial destination cleanup**: when the fallback `cp` fails midway, the
+  partial tree is removed best-effort (safe — the destination is known not to
+  have existed before the call).
+- extra error codes: `DIR_REMOVE_FAILED`, `FREE_SPACE_FAILED`.
+
+### C. Per-entry ZIP extraction progress (`Shared/adapters/ZipAdapter`) — DONE
 
 Extend `extract` options with an optional callback:
 
@@ -94,6 +105,20 @@ extract(archivePath, outputDirectory, {
   invoke the callback per file entry (directories are created, not counted);
 - when omitted: keep the current single-call fast path (`zip.extract(null, …)`);
 - abort semantics unchanged (`signal` closes the zip).
+
+Implemented; notes from the review pass:
+
+- per-entry mode builds target paths itself, so a **zip-slip guard**
+  (`ensureEntryInsideOutput`) is applied to both directory and file entries;
+  node-stream-zip rejects malicious names at parse already — the guard is the
+  second line of defense (covered by tests with a hand-crafted zip,
+  `test/helpers/buildZipWithEntryName.ts`);
+- abort mid-entry is reported as `ZIP_EXTRACT_ABORTED` (checked in the catch),
+  not wrapped as `ZIP_EXTRACT_FAILED`;
+- fixed a latent bug (also in `listContents`): a rejecting `zip.close()` in
+  `finally` masked the in-flight error, letting a plain `Error` escape instead
+  of `AppError`; `listContents` also now wraps failures into
+  `ZIP_LIST_CONTENTS_FAILED`.
 
 `UnrarAdapter.extract` runs the CLI in quiet mode and yields no parseable
 progress — **documented limitation**. The stage-5 `EXTRACT_ARCHIVE` executor
@@ -128,7 +153,7 @@ domain must not know what `CLEANUP_TEMP` is):
    `pollIntervalMs` (1 s) latency, acceptable; the stage-6 orchestrator handle
    will remove even that.
 
-### E. Path normalization helper (`Shared/utils`)
+### E. Path normalization helper (`Shared/utils`) — DONE
 
 - `normalizeFsPath(path)` — absolute + `path.normalize`;
 - `toPathKey(path)` — `normalizeFsPath` + lowercase on win32 (the platform's
@@ -198,6 +223,8 @@ Integration (in-memory DB, mocked worker manager — same harness as
 1. **`fs.cp` maturity** — recursive copy is stable since Node 16.7 but flagged
    experimental in some versions; the Electron runtime in use ships a recent
    Node, verify once in a smoke test (fixture dir across the fallback path).
+   *Resolved: the EXDEV fallback path (real `fs.cp` over a fixture tree) is
+   exercised by `FileSystemAdapter.moveDirectory.test.ts`.*
 2. **Finalizer activation vs concurrent claim** — activation touches tasks that
    are by definition not RUNNING (deps unresolved or CANCELED), so no race with
    `updateIfOwnedAndRunning`; the dependency delete + status update should
@@ -236,13 +263,13 @@ Integration (in-memory DB, mocked worker manager — same harness as
 
 - [ ] Pipeline DAG for 5 tasks expressible in one `createTasksBatch` call
       (covered by a test building exactly the stage-5 shape).
-- [ ] `moveDirectory` / `removeDirectory` / `getFreeSpace` in
+- [x] `moveDirectory` / `removeDirectory` / `getFreeSpace` in
       `FileSystemAdapter` with tests, including EXDEV fallback.
-- [ ] Zip extraction reports per-entry progress via `onProgress`.
+- [x] Zip extraction reports per-entry progress via `onProgress`.
 - [ ] Finalizer tasks run on workflow `FAILED` and `CANCELED`, verified by
       integration tests; happy path untouched.
-- [ ] `toPathKey` / `normalizeFsPath` helpers in `Shared/utils` with win32
-      tests.
+- [x] `toPathKey` / `normalizeFsPath` helpers in `Shared/utils` with win32
+      tests (exported via `Shared/utils/public-api.ts`).
 - [ ] `models` table + `ModelRepo` (incl. `getByArchivePathOrNull`) and
       `TasksWorkflowEntity.archivePath` + `hasActiveByArchivePath` ready for
       stages 5–6.
