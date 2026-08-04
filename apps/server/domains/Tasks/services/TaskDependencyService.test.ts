@@ -123,9 +123,17 @@ describe('TaskDependencyService', () => {
       { taskId: taskC.id, dependsOnTaskId: taskB.id }
     ])
 
-    await service.removeDependency({ taskId: taskC.id, dependsOnTaskId: taskA.id })
+    await expect(
+      service.removeDependency({ taskId: taskC.id, dependsOnTaskId: taskA.id })
+    ).resolves.toBe(true)
 
     await expect(service.getDependencies(taskC.id)).resolves.toEqual([taskB.id])
+  })
+
+  it('returns false when removing a nonexistent dependency', async () => {
+    await expect(
+      service.removeDependency({ taskId: taskC.id, dependsOnTaskId: taskA.id })
+    ).resolves.toBe(false)
   })
 
   it('removes all dependencies of a task', async () => {
@@ -134,7 +142,7 @@ describe('TaskDependencyService', () => {
       { taskId: taskC.id, dependsOnTaskId: taskB.id }
     ])
 
-    await service.removeAllDependencies(taskC.id)
+    await expect(service.removeAllDependencies(taskC.id)).resolves.toBe(2)
 
     await expect(service.getDependencies(taskC.id)).resolves.toEqual([])
     await expect(service.areDependenciesResolved(taskC.id)).resolves.toBe(true)

@@ -12,6 +12,7 @@ import { TasksWorkflowEntity } from '../entities/TasksWorkflowEntity'
 import { TaskDependencyRepo } from '../repo/TaskDependencyRepo'
 import { TasksWorkflowRepo } from '../repo/TasksWorkflowRepo'
 
+import { TaskDependencyService } from './TaskDependencyService'
 import { TaskService } from './TaskService'
 
 const WORKER_ID = 'worker-1'
@@ -19,6 +20,7 @@ const LEASE_MS = 30_000
 
 describe('TaskService', () => {
   const service = new TaskService()
+  const dependencyService = new TaskDependencyService()
   const dataSource = createTestDataSource(appEntities)
   let workflow: TTasksWorkflowServerDTO
 
@@ -74,7 +76,7 @@ describe('TaskService', () => {
 
       const dependencyIds = await TaskDependencyRepo.getDependencyTaskIdsByTaskId(second.id)
       expect(dependencyIds).toEqual([first.id])
-      await expect(service.areDependenciesResolved(second.id)).resolves.toBe(false)
+      await expect(dependencyService.areDependenciesResolved(second.id)).resolves.toBe(false)
     })
   })
 

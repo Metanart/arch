@@ -50,13 +50,15 @@ export interface ITaskDependencyService {
 
   /**
    * Удалить зависимость
+   * Возвращает false, если такой зависимости не было
    */
-  removeDependency(input: { taskId: string; dependsOnTaskId: string }): Promise<void>
+  removeDependency(input: { taskId: string; dependsOnTaskId: string }): Promise<boolean>
 
   /**
    * Удалить все зависимости задачи
+   * Возвращает количество удалённых зависимостей
    */
-  removeAllDependencies(taskId: string): Promise<void>
+  removeAllDependencies(taskId: string): Promise<number>
 }
 
 /**
@@ -138,11 +140,11 @@ export class TaskDependencyService implements ITaskDependencyService {
     return unresolvedTaskIds
   }
 
-  async removeDependency(input: { taskId: string; dependsOnTaskId: string }): Promise<void> {
-    await TaskDependencyRepo.removeByPair(input.taskId, input.dependsOnTaskId)
+  async removeDependency(input: { taskId: string; dependsOnTaskId: string }): Promise<boolean> {
+    return TaskDependencyRepo.removeByPair(input.taskId, input.dependsOnTaskId)
   }
 
-  async removeAllDependencies(taskId: string): Promise<void> {
-    await TaskDependencyRepo.removeAllByTaskId(taskId)
+  async removeAllDependencies(taskId: string): Promise<number> {
+    return TaskDependencyRepo.removeAllByTaskId(taskId)
   }
 }

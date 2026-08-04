@@ -3,7 +3,7 @@ import { AppError } from '@arch/utils'
 
 import { TaskRepo } from '../repo/TaskRepo'
 
-import { TaskDependencyService } from './TaskDependencyService'
+import { ITaskDependencyService, TaskDependencyService } from './TaskDependencyService'
 
 const appContext = { domain: 'Tasks' as const, layer: 'Service' as const, origin: 'TaskService' }
 
@@ -79,13 +79,13 @@ export interface ITaskService {
   getTaskById(taskId: string): Promise<TTaskServerDTO | null>
 
   getTasksByWorkflow(workflowId: string): Promise<TTaskServerDTO[]>
-
-  areDependenciesResolved(taskId: string): Promise<boolean>
 }
 
-const taskDependencyService = new TaskDependencyService()
-
 export class TaskService implements ITaskService {
+  constructor(
+    private readonly dependencyService: ITaskDependencyService = new TaskDependencyService()
+  ) {}
+
   async createTask(input: {
     workflowId: string
     type: TTaskType
@@ -142,7 +142,7 @@ export class TaskService implements ITaskService {
         candidateTaskDto.leaseUntil.getTime() < input.now.getTime()
     )
     for (const candidateTaskDto of available) {
-      const resolved = await taskDependencyService.areDependenciesResolved(candidateTaskDto.id)
+      const resolved = await this.dependencyService.areDependenciesResolved(candidateTaskDto.id)
       if (!resolved) continue
       const claimed = await TaskRepo.tryClaimTask(
         candidateTaskDto.id,
@@ -277,9 +277,5 @@ export class TaskService implements ITaskService {
 
   async getTasksByWorkflow(workflowId: string): Promise<TTaskServerDTO[]> {
     return TaskRepo.getByWorkflowId(workflowId)
-  }
-
-  async areDependenciesResolved(taskId: string): Promise<boolean> {
-    return taskDependencyService.areDependenciesResolved(taskId)
   }
 }
