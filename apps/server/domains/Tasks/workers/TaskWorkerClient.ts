@@ -34,17 +34,24 @@ const DEFAULT_REQUEST_TIMEOUT_MS = 5_000
  * где зависание обнаруживается через lease/heartbeat, а не через таймаут */
 export const NO_REQUEST_TIMEOUT = 0
 
-type TPendingRequest<GType extends TTaskType> = {
-  request: TTaskWorkerRequestByType<GType>
-  promise: Promise<TTaskWorkerResponseByType<GType>>
-  resolve: (value: TTaskWorkerResponseByType<GType>) => void
+/**
+ * Внутренний формат запроса нетипизированного ядра: тип задачи известен
+ * только в рантайме (диспетчеризация payload из БД), контрактную пару
+ * type↔payload гарантирует исполнитель на стороне воркера
+ */
+type TOutgoingWorkerRequest = { requestId: number; type: TTaskType; payload: unknown }
+
+type TPendingRequest = {
+  request: TOutgoingWorkerRequest
+  promise: Promise<TTaskWorkerResponse>
+  resolve: (value: TTaskWorkerResponse) => void
   reject: (error: Error) => void
   timeoutId: NodeJS.Timeout | null
 }
 
 export class TaskWorkerClient {
   private isTerminated: boolean = false
-  private pendingRequests = new Map<number, TPendingRequest<TTaskType>>()
+  private pendingRequests = new Map<number, TPendingRequest>()
   private lastRequestId: number = 0
   private worker: Worker | null = null
   private progressHandlers: Array<(event: TTaskWorkerProgressEvent) => void> = []
@@ -73,7 +80,7 @@ export class TaskWorkerClient {
     return worker
   }
 
-  private getRequest(requestId: number): TPendingRequest<TTaskType> | undefined {
+  private getRequest(requestId: number): TPendingRequest | undefined {
     return this.pendingRequests.get(requestId)
   }
 
@@ -89,10 +96,7 @@ export class TaskWorkerClient {
     return this.pendingRequests.delete(requestId)
   }
 
-  private setRequest<GType extends TTaskType>(
-    requestId: number,
-    pendingRequest: TPendingRequest<GType>
-  ) {
+  private setRequest(requestId: number, pendingRequest: TPendingRequest) {
     if (this.pendingRequests.has(requestId)) {
       throw new AppError({
         ...appContext,
@@ -102,33 +106,42 @@ export class TaskWorkerClient {
       })
     }
 
-    this.pendingRequests.set(requestId, pendingRequest as unknown as TPendingRequest<TTaskType>)
+    this.pendingRequests.set(requestId, pendingRequest)
 
     return this
   }
 
-  private makeRequest<GType extends TTaskType>(
-    requestId: number,
-    type: GType,
-    payload: TTaskWorkerRequestByType<GType>['payload']
-  ): TTaskWorkerRequestByType<GType> {
-    // @TODO: Fix later
-    // Intentional casting - dont have time to deal with it now
-    return { requestId, type, payload } as TTaskWorkerRequestByType<GType>
-  }
-
+  /**
+   * Типизированная отправка — для вызовов, где тип задачи известен статически
+   * (например, scanSource с SCAN_SOURCE)
+   */
   public sendRequest<GType extends TTaskType>(
     type: GType,
     payload: TTaskWorkerRequestByType<GType>['payload'],
     timeoutMs: number = DEFAULT_REQUEST_TIMEOUT_MS
   ): Promise<TTaskWorkerResponseByType<GType>> {
+    return this.sendTaskRequest(type, payload, timeoutMs) as Promise<
+      TTaskWorkerResponseByType<GType>
+    >
+  }
+
+  /**
+   * Тип-ослабленная отправка — для диспетчеризации задач очереди, где type
+   * и payload приходят из БД и статически не связаны. Новые контракты воркеров
+   * расширяются без изменений этого пути.
+   */
+  public sendTaskRequest(
+    type: TTaskType,
+    payload: unknown,
+    timeoutMs: number = DEFAULT_REQUEST_TIMEOUT_MS
+  ): Promise<TTaskWorkerResponse> {
     const worker = this.ensureWorker()
 
-    const { promise, resolve, reject } = createDeferredPromise<TTaskWorkerResponseByType<GType>>()
+    const { promise, resolve, reject } = createDeferredPromise<TTaskWorkerResponse>()
 
     const requestId = this.lastRequestId++
 
-    const request = this.makeRequest(requestId, type, payload)
+    const request: TOutgoingWorkerRequest = { requestId, type, payload }
 
     const rejectOnTimeout = () => {
       this.failPendingRequest(
@@ -144,7 +157,7 @@ export class TaskWorkerClient {
 
     const timeoutId = timeoutMs > 0 ? setTimeout(rejectOnTimeout, timeoutMs) : null
 
-    const newPendingRequest: TPendingRequest<GType> = {
+    const newPendingRequest: TPendingRequest = {
       request: request,
       promise,
       resolve,

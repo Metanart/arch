@@ -20,7 +20,7 @@ const progressEmitters = vi.hoisted(() => [] as TProgressEmitter[])
 
 vi.mock('./TaskWorkerClient', () => {
   class MockTaskWorkerClient {
-    sendRequest = mockSendRequest
+    sendTaskRequest = mockSendRequest
     terminate = mockTerminate
     onProgress = (handler: TProgressEmitter) => {
       progressEmitters.push(handler)

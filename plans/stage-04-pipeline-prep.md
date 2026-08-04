@@ -1,6 +1,6 @@
 # Stage 4 — Pipeline Infrastructure Prep (gap closing for Stage 5)
 
-**Status:** in progress — sections A, B, C, E, F done (2026-08-04); D, G remaining
+**Status:** in progress — sections A, B, C, E, F, G done (2026-08-04); D remaining
 **Depends on:** Stage 3 (orchestrator), progress protocol (already merged)
 **Blocks:** Stage 5 (pipeline tasks), indirectly Stage 6 (scanner integration)
 
@@ -199,12 +199,17 @@ Implementation notes:
 - `ModelRepo.upsertByModelDirPath` validates input via
   `CreateModelServerSchema` and runs find-or-create+merge in one transaction.
 
-### G. Minor cleanup (`Tasks/workers`)
+### G. Minor cleanup (`Tasks/workers`) — DONE
 
 Remove the hardcoded payload cast in `TaskWorkerManager.runOnIdleWorker`
 (`payload as { value: number } | { dirPath: string }`) — dispatch payload as
 `unknown` through a type-relaxed send path. Stage 5 then extends the worker
 contracts union mechanically without touching the manager.
+
+Implemented as `TaskWorkerClient.sendTaskRequest(type, payload: unknown)` —
+the untyped core; the typed `sendRequest<GType>` is now a thin wrapper over it
+(kept for statically-typed callers like `scanSource`). This also removed the
+long-standing `@TODO` cast in `makeRequest` and the pending-request generics.
 
 ## Testing
 
@@ -293,5 +298,5 @@ Integration (in-memory DB, mocked worker manager — same harness as
 - [x] `models` table + `ModelRepo` (incl. `getByArchivePathOrNull`) and
       `TasksWorkflowEntity.archivePath` + `hasActiveByArchivePath` ready for
       stages 5–6.
-- [ ] Worker manager payload cast removed.
+- [x] Worker manager payload cast removed.
 - [ ] Full suite green, typecheck (server/client/bridge) clean, lint clean.

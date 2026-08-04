@@ -212,11 +212,7 @@ export class TaskWorkerManager implements ITaskWorkerManager {
         : null
     this.busy.set(worker, { taskId: input.taskId, startMs, watchdogId })
     worker
-      .sendRequest(
-        input.type,
-        input.payload as unknown as { value: number } | { dirPath: string },
-        NO_REQUEST_TIMEOUT
-      )
+      .sendTaskRequest(input.type, input.payload, NO_REQUEST_TIMEOUT)
       .then((response) => {
         const entry = this.releaseWorker(worker, input.taskId)
         if (!entry) return
