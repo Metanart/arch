@@ -1,7 +1,12 @@
+import { FindOptionsWhere } from 'typeorm'
+
 import {
   TasksWorkflowServerSchema,
+  TasksWorkflowWithTasksServerSchema,
   TCreateTasksWorkflowServerDTO,
   TTasksWorkflowServerDTO,
+  TTasksWorkflowStatus,
+  TTasksWorkflowWithTasksServerDTO,
   TUpdateTasksWorkflowServerDTO
 } from '@arch/contracts'
 import { AppError } from '@arch/utils'
@@ -81,10 +86,50 @@ async function removeTasksWorkflow(id: string): Promise<boolean> {
   return removeEntity<TasksWorkflowEntity>(TasksWorkflowEntity, { id })
 }
 
+async function getTasksWorkflowByIdOrNull(id: string): Promise<TTasksWorkflowServerDTO | null> {
+  const tasksWorkflowRepository = getDataSource().getRepository(TasksWorkflowEntity)
+  const entity = await tasksWorkflowRepository.findOne({ where: { id }, relations: ['source'] })
+  return entity ? TasksWorkflowServerSchema.parse(entity) : null
+}
+
+async function getAllTasksWorkflowsFiltered(filter: {
+  status?: TTasksWorkflowStatus
+  sourceId?: string
+  limit?: number
+  offset?: number
+}): Promise<TTasksWorkflowServerDTO[]> {
+  const tasksWorkflowRepository = getDataSource().getRepository(TasksWorkflowEntity)
+  const where: FindOptionsWhere<TasksWorkflowEntity> = {}
+  if (filter.status !== undefined) where.status = filter.status
+  if (filter.sourceId !== undefined) where.sourceId = filter.sourceId
+  const entities = await tasksWorkflowRepository.find({
+    where,
+    relations: ['source'],
+    take: filter.limit,
+    skip: filter.offset
+  })
+  return entities.map((entity) => TasksWorkflowServerSchema.parse(entity))
+}
+
+async function getTasksWorkflowByIdWithTasks(
+  id: string
+): Promise<TTasksWorkflowWithTasksServerDTO | null> {
+  const tasksWorkflowRepository = getDataSource().getRepository(TasksWorkflowEntity)
+  const entity = await tasksWorkflowRepository.findOne({
+    where: { id },
+    relations: ['source', 'tasks']
+  })
+  if (!entity) return null
+  return TasksWorkflowWithTasksServerSchema.parse(entity)
+}
+
 export const TasksWorkflowRepo = {
   create: createTasksWorkflow,
   getAll: getAllTasksWorkflows,
+  getAllFiltered: getAllTasksWorkflowsFiltered,
   getById: getTasksWorkflowById,
+  getByIdOrNull: getTasksWorkflowByIdOrNull,
+  getByIdWithTasks: getTasksWorkflowByIdWithTasks,
   update: updateTasksWorkflow,
   remove: removeTasksWorkflow
 }

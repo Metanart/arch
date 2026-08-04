@@ -1,4 +1,4 @@
-import { LessThanOrEqual } from 'typeorm'
+import { In, LessThanOrEqual } from 'typeorm'
 
 import {
   STATUS,
@@ -80,6 +80,26 @@ async function tryClaimTask(
     const entity = await taskRepository.findOne({ where: { id: taskId } })
     return entity ? TaskServerSchema.parse(entity) : null
   })
+}
+
+async function cancelActiveTasksByWorkflowId(
+  workflowId: string,
+  canceledAt: Date
+): Promise<number> {
+  const taskRepository = getDataSource().getRepository(TaskEntity)
+  const result = await taskRepository.update(
+    {
+      workflowId,
+      status: In([STATUS.PENDING, STATUS.RUNNING, STATUS.PAUSED])
+    },
+    {
+      status: STATUS.CANCELED,
+      takenBy: null,
+      leaseUntil: null,
+      finishedAt: canceledAt
+    }
+  )
+  return result.affected ?? 0
 }
 
 type CreateTaskWithDependenciesInput = {
@@ -174,6 +194,7 @@ export const TaskRepo = {
   getByWorkflowId,
   getPendingRunnable,
   tryClaimTask,
+  cancelActiveTasksByWorkflowId,
   createTaskWithDependencies,
   createTasksBatch,
   update: updateTask,

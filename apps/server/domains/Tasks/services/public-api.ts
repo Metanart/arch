@@ -1,2 +1,6 @@
+export type { ITaskDependencyService } from './TaskDependencyService'
+export { TaskDependencyService } from './TaskDependencyService'
 export type { ITaskService } from './TaskService'
 export { TaskService } from './TaskService'
+export type { ITasksWorkflowService } from './TasksWorkflowService'
+export { TasksWorkflowService } from './TasksWorkflowService'

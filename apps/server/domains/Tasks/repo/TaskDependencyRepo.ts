@@ -56,11 +56,44 @@ async function getDependencyTaskIdsByTaskId(taskId: string): Promise<string[]> {
   return dependencyRows.map((dependencyRow) => dependencyRow.dependsOnTaskId)
 }
 
+async function getDependentTaskIdsByDependsOnTaskId(dependsOnTaskId: string): Promise<string[]> {
+  const taskDependencyRepository = getDataSource().getRepository(TaskDependencyEntity)
+  const dependencyRows = await taskDependencyRepository.find({ where: { dependsOnTaskId } })
+  return dependencyRows.map((dependencyRow) => dependencyRow.taskId)
+}
+
+async function createTaskDependenciesBatch(
+  dependencies: Array<{ taskId: string; dependsOnTaskId: string }>
+): Promise<void> {
+  if (dependencies.length === 0) return
+  const taskDependencyRepository = getDataSource().getRepository(TaskDependencyEntity)
+  await taskDependencyRepository.save(taskDependencyRepository.create(dependencies))
+}
+
+async function removeTaskDependencyByPair(
+  taskId: string,
+  dependsOnTaskId: string
+): Promise<boolean> {
+  const taskDependencyRepository = getDataSource().getRepository(TaskDependencyEntity)
+  const result = await taskDependencyRepository.delete({ taskId, dependsOnTaskId })
+  return (result.affected ?? 0) > 0
+}
+
+async function removeAllTaskDependenciesByTaskId(taskId: string): Promise<number> {
+  const taskDependencyRepository = getDataSource().getRepository(TaskDependencyEntity)
+  const result = await taskDependencyRepository.delete({ taskId })
+  return result.affected ?? 0
+}
+
 export const TaskDependencyRepo = {
   create: createTaskDependency,
+  createBatch: createTaskDependenciesBatch,
   getAll: getAllTaskDependencies,
   getById: getTaskDependencyById,
   getDependencyTaskIdsByTaskId,
+  getDependentTaskIdsByDependsOnTaskId,
   update: updateTaskDependency,
-  remove: removeTaskDependency
+  remove: removeTaskDependency,
+  removeByPair: removeTaskDependencyByPair,
+  removeAllByTaskId: removeAllTaskDependenciesByTaskId
 }

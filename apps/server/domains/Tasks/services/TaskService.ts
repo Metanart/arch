@@ -1,8 +1,9 @@
 import { STATUS, TTaskServerDTO, TTaskType } from '@arch/contracts'
 import { AppError } from '@arch/utils'
 
-import { TaskDependencyRepo } from '../repo/TaskDependencyRepo'
 import { TaskRepo } from '../repo/TaskRepo'
+
+import { TaskDependencyService } from './TaskDependencyService'
 
 const appContext = { domain: 'Tasks' as const, layer: 'Service' as const, origin: 'TaskService' }
 
@@ -82,15 +83,7 @@ export interface ITaskService {
   areDependenciesResolved(taskId: string): Promise<boolean>
 }
 
-async function areDependenciesResolved(taskId: string): Promise<boolean> {
-  const dependencyTaskIds = await TaskDependencyRepo.getDependencyTaskIdsByTaskId(taskId)
-  if (dependencyTaskIds.length === 0) return true
-  for (const dependencyTaskId of dependencyTaskIds) {
-    const taskDto = await TaskRepo.getByIdOrNull(dependencyTaskId)
-    if (!taskDto || taskDto.status !== STATUS.COMPLETED) return false
-  }
-  return true
-}
+const taskDependencyService = new TaskDependencyService()
 
 export class TaskService implements ITaskService {
   async createTask(input: {
@@ -149,7 +142,7 @@ export class TaskService implements ITaskService {
         candidateTaskDto.leaseUntil.getTime() < input.now.getTime()
     )
     for (const candidateTaskDto of available) {
-      const resolved = await areDependenciesResolved(candidateTaskDto.id)
+      const resolved = await taskDependencyService.areDependenciesResolved(candidateTaskDto.id)
       if (!resolved) continue
       const claimed = await TaskRepo.tryClaimTask(
         candidateTaskDto.id,
@@ -287,6 +280,6 @@ export class TaskService implements ITaskService {
   }
 
   async areDependenciesResolved(taskId: string): Promise<boolean> {
-    return areDependenciesResolved(taskId)
+    return taskDependencyService.areDependenciesResolved(taskId)
   }
 }
