@@ -1,7 +1,8 @@
 # Stage 6 — Scanner ↔ Queue Integration
 
 **Status:** planned
-**Depends on:** Stage 5 (pipeline tasks, `ArchiveWorkflowService`, Models domain)
+**Depends on:** Stage 4 (Models repo, `archivePath` on workflows, path
+helpers), Stage 5 (pipeline tasks, `ArchiveWorkflowService`)
 **Blocks:** Stage 7 (Tasks UI benefits from real traffic)
 
 ## Goal
@@ -41,11 +42,11 @@ workflows via the stage-5 `ArchiveWorkflowService`.
 Hashing is out of scope until `HASH_ARCHIVE` lands. Path-level dedup:
 
 1. **Already processed:** a `models` row exists with this `archivePath`
-   (stage-5 `ModelRepo` gets a `getByArchivePathOrNull`).
+   (`ModelRepo.getByArchivePathOrNull` — built in stage 4).
 2. **Already in flight:** an active (`PENDING`/`RUNNING`/`PAUSED`) workflow
-   exists for this archive. To make this queryable, add a nullable
-   **`archivePath` column to `TasksWorkflowEntity`** (+ index), set by
-   `ArchiveWorkflowService`. (`synchronize: true` handles the schema change.)
+   exists for this archive — `TasksWorkflowRepo.hasActiveByArchivePath` over
+   the `archivePath` column (both built in stage 4, filled by the stage-5
+   `ArchiveWorkflowService`).
 
 Archives failing both checks are skipped and counted as "known".
 A workflow in `FAILED`/`CANCELED` state does **not** block re-scanning —
@@ -119,12 +120,11 @@ notifyTasksCreated(): void   // no-op when unset — tests/dev without orchestra
 
 ## Work breakdown
 
-1. **Contracts:** `TScanReport` schema; `archivePath` in the TasksWorkflow
-   schemas (nullable).
-2. **Tasks domain:** `archivePath` column + index on `TasksWorkflowEntity`;
-   `TasksWorkflowRepo.hasActiveByArchivePath(path)`; orchestrator handle
-   module; register handle in `index.ts`.
-3. **Models domain:** `ModelRepo.getByArchivePathOrNull`.
+1. **Contracts:** `TScanReport` schema (`archivePath` in the TasksWorkflow
+   schemas — ✅ stage 4).
+2. **Tasks domain:** orchestrator handle module; register handle in
+   `index.ts` (`archivePath` column + `hasActiveByArchivePath` — ✅ stage 4).
+3. **Models domain:** — ✅ stage 4 (`ModelRepo.getByArchivePathOrNull`).
 4. **Sources domain:** rewrite `scanSource.ts` (lifecycle above); extension
    filter helper; `lastScanAt` column; in-progress guard.
 5. **IPC/bridge/client:** `sources:scan` channel end-to-end; remove the
@@ -157,10 +157,10 @@ directly):
 1. **`SCAN_SOURCE` result size** — the full tree crosses the thread boundary
    as one message; fine for MVP folder sizes, revisit if trees get huge
    (stream per-directory later).
-2. **Path normalization** — dedup compares paths as strings; normalize
-   (absolute, `path.normalize`, case handling on Windows) in one shared helper
+2. **Path normalization** — dedup compares paths as strings; the shared
+   helpers (`normalizeFsPath` / `toPathKey`, built in stage 4) are mandatory
    before storing/comparing `archivePath` anywhere (workflow, model, dedup).
-   Windows is case-insensitive: store normalized-lowercase for comparison.
+   Windows is case-insensitive: `toPathKey` lowercases for comparison.
 3. **Scan of a Source with thousands of archives** — sequential workflow
    creation is O(n) transactions; acceptable for MVP, and `createTasksBatch`
    already minimizes per-workflow cost.

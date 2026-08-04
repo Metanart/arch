@@ -1,7 +1,9 @@
 # Stage 5 — Real Pipeline Tasks (Archive → Model)
 
 **Status:** planned
-**Depends on:** Stage 3 (orchestrator), Stage 4 (progress protocol)
+**Depends on:** Stage 3 (orchestrator), progress protocol (merged),
+Stage 4 (pipeline infrastructure prep: batch DAG edges, dir ops, finalizers,
+Models skeleton, path helpers)
 **Blocks:** Stage 6 (scanner integration), Stage 7 (Tasks UI)
 
 ## Goal
@@ -61,15 +63,16 @@ This is the only orchestrator change in this stage — keep it small.
 
 ### 3. CLEANUP_TEMP as a finalizer
 
-`CLEANUP_TEMP` must run even when the pipeline fails halfway. The DAG alone
-cannot express "run after success OR failure", so:
+`CLEANUP_TEMP` must run even when the pipeline fails halfway. The generic
+finalizer mechanism (`isFinalizer` flag + activation on workflow
+`FAILED`/`CANCELED`) is **built in stage 4** — this stage only uses it:
 
 - happy path: `CLEANUP_TEMP` depends on `PERSIST_MODEL` (normal DAG edge);
-- failure path: when `recomputeWorkflowStatus` transitions a workflow to
-  `FAILED` or `CANCELED`, `TasksWorkflowService` enqueues (or re-activates) the
-  workflow's `CLEANUP_TEMP` task if one exists and is not terminal.
+- failure/cancel path: the workflow builder sets `isFinalizer: true` on
+  `CLEANUP_TEMP`; the Tasks domain strips its dependencies and re-activates it
+  automatically on terminal workflow transitions.
 
-Cleanup is idempotent by nature (`rm -rf` of a directory that may not exist).
+Cleanup is idempotent by nature (`removeDirectory` of a possibly-missing dir).
 
 ### 4. Idempotency contract per task
 
@@ -98,15 +101,16 @@ a re-run:
    - `PersistModelPayload { workflowId, sourceId?, archivePath, modelDirPath? }`
      (modelDirPath resolved by re-deriving the auto-suffixed name — see risk #2)
    - `CleanupTempPayload { tempDir }`
-3. New `Models` contract: `ModelSchema` (`id`, `name`, `modelDirPath`,
-   `archivePath`, `sourceId?`, `stlCount`, `imageCount`, timestamps).
+3. All paths entering payloads (and `workflow.archivePath` / model rows) are
+   normalized via the stage-4 `normalizeFsPath` helper; comparisons use
+   `toPathKey` only.
 
-### B. Models domain (`apps/server/domains/Models`) — minimal
+### B. Models domain — ✅ done in stage 4
 
-- `ModelEntity` (register in `DataSource`), unique index on `modelDirPath`;
-- `ModelRepo`: `upsertByModelDirPath`, `getByIdOrNull`, `getAll`;
-- no service layer yet — `PERSIST_MODEL` executor calls the repo directly;
-  a proper Models domain grows in later stages (library UI).
+`ModelSchema` contract, `ModelEntity`, and `ModelRepo` (`upsertByModelDirPath`,
+`getByIdOrNull`, `getAll`, `getByArchivePathOrNull`) land in stage 4.
+`PERSIST_MODEL` executor calls the repo directly; no service layer yet —
+a proper Models domain grows in later stages (library UI).
 
 ### C. Worker executors (`apps/server/domains/Tasks/workers`)
 
@@ -115,18 +119,25 @@ Extend `contracts.ts` + `taskWorker.ts` switch with real handlers:
 1. **`EXTRACT_ARCHIVE`** — pick adapter by extension: `ZipAdapter.extract` /
    `UnrarAdapter.extract`. Before extracting: `isPasswordProtected` (rar) →
    fail fast with a distinct error message (no retry value — but `maxAttempts`
-   already caps the damage). Emit progress per entry where the adapter allows;
-   otherwise emit step-level progress (`step: 'extract'`).
-2. **`NORMALIZE_FILES`** — reuse `FileSystemAdapter.walkDirectoryTree`;
-   MVP normalization: flatten single-child wrapper dirs, kebab-case dir names,
-   collect `stlCount` / `imageCount` while walking (written into a
-   `manifest.json` inside `tempDir` so `PERSIST_MODEL` can read counts without
-   a result-passing mechanism). Emit progress per N files.
+   already caps the damage). Zip: per-entry progress via the stage-4
+   `onProgress` callback. Rar: the quiet CLI yields no parseable progress —
+   emit **timer-based step progress** (`step: 'extract'`) while the CLI runs
+   so the watchdog reset keeps long extractions alive.
+2. **`NORMALIZE_FILES`** — reuse `FileSystemAdapter.walkDirectoryTree` with
+   **explicit permissive predicates** (the defaults whitelist
+   `zip|rar|jpg|jpeg|png|webp|stl` and would silently drop other model files —
+   pdf instructions, txt, etc.); MVP normalization: flatten single-child
+   wrapper dirs, kebab-case dir names, collect `stlCount` / `imageCount` while
+   walking (written into a `manifest.json` inside `tempDir` so `PERSIST_MODEL`
+   can read counts without a result-passing mechanism). Emit progress per N
+   files.
 3. **`MOVE_TO_OUTPUT`** — move `tempDir` content to
    `<outputRoot>/<preferredName>` with auto-suffix on conflict; cross-device
-   safe (copy+delete fallback via `FileSystemAdapter.moveFile`). Free-space
-   check before moving; fail with clear error if insufficient.
-4. **`CLEANUP_TEMP`** — recursive remove, tolerate missing dir.
+   safe via the stage-4 `FileSystemAdapter.moveDirectory` (rename +
+   recursive-copy fallback). Free-space check via `getFreeSpace` before
+   moving; fail with clear error if insufficient.
+4. **`CLEANUP_TEMP`** — stage-4 `FileSystemAdapter.removeDirectory`
+   (tolerates missing dir).
 
 All executors: parse payload with the Zod schema first; malformed payload →
 immediate fail (no retry will fix it — document that `maxAttempts: 1` is set
@@ -150,7 +161,10 @@ for such validation errors at workflow creation).
 - reads `outputDir` / `tempDir` from `SettingsRepo`;
 - creates the workflow + all 5 tasks **in one `createTasksBatch` call**
   (single transaction — avoids the better-sqlite3 concurrent-transaction
-  hazard noted in stage 3) with the DAG edges above;
+  hazard noted in stage 3); the DAG edges above are expressed via the stage-4
+  **`dependsOnIndexes`** (intra-batch references);
+- sets `isFinalizer: true` on `CLEANUP_TEMP` and fills
+  `workflow.archivePath` (normalized — stage-4 column + helper);
 - sets `predictedWeight` from archive size (fields exist; scheduler ignores
   them until stage 8 — recorded now for future calibration);
 - returns the workflow DTO. Stage 6 will call this from the scanner;
@@ -159,7 +173,7 @@ for such validation errors at workflow creation).
 ### F. Watchdog / progress integration
 
 - Executors emit progress at least once per step so slow archives survive the
-  10-minute watchdog (stage 4 reset-on-progress);
+  10-minute watchdog (reset-on-progress is already merged);
 - `EXTRACT_ARCHIVE` on huge archives must emit per-entry or per-chunk progress —
   verify with the biggest fixture available.
 
