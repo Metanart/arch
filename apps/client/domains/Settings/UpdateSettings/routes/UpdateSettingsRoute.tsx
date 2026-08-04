@@ -1,6 +1,6 @@
 import SettingsIcon from '@mui/icons-material/Settings'
 
-import type { TAppRoute } from '@/App/Root/types'
+import type { TAppRoute } from '@/App/Root'
 
 import { UpdateSettingsPage } from '../pages/UpdateSettingsPage'
 
