@@ -1,6 +1,6 @@
 # Stage 4 — Pipeline Infrastructure Prep (gap closing for Stage 5)
 
-**Status:** in progress — sections A, B, C, E done (2026-08-04); D, F, G remaining
+**Status:** in progress — sections A, B, C, E, F done (2026-08-04); D, G remaining
 **Depends on:** Stage 3 (orchestrator), progress protocol (already merged)
 **Blocks:** Stage 5 (pipeline tasks), indirectly Stage 6 (scanner integration)
 
@@ -166,7 +166,7 @@ domain must not know what `CLEANUP_TEMP` is):
 Rule recorded for stages 5–6: store display paths normalized, compare only via
 `toPathKey`.
 
-### F. Models domain skeleton + workflow `archivePath` (prep for stages 5–6)
+### F. Models domain skeleton + workflow `archivePath` (prep for stages 5–6) — DONE
 
 Moved here from stage-5 section B so the stage-5 `PERSIST_MODEL` executor and
 the stage-6 dedup land on a ready surface:
@@ -183,6 +183,21 @@ the stage-6 dedup land on a ready surface:
    workflow schemas and `createWorkflow` input;
    `TasksWorkflowRepo.hasActiveByArchivePath(pathKey)` (checks
    `PENDING`/`RUNNING`/`PAUSED`). Stage 6 item 2 becomes a no-op.
+
+Implementation notes:
+
+- `hasActiveByArchivePath` compares stored paths via `toPathKey` in JS (loads
+  active workflows with non-null `archivePath` only) — robust to casing/
+  separator differences regardless of what exact form was persisted, and
+  avoids platform-dependent SQL collation;
+- `ModelRepo.getByArchivePathOrNull` follows the same `toPathKey` semantics
+  (post-review): cheap exact `findOne` first, on miss a key comparison over
+  the `archivePath` column — both stage-6 dedup lookups answer consistently;
+- `TasksWorkflowRepo` create-mapper writes `archivePath: null` explicitly:
+  the response schema requires the key, and `save` returns only assigned
+  fields;
+- `ModelRepo.upsertByModelDirPath` validates input via
+  `CreateModelServerSchema` and runs find-or-create+merge in one transaction.
 
 ### G. Minor cleanup (`Tasks/workers`)
 
@@ -275,7 +290,7 @@ Integration (in-memory DB, mocked worker manager — same harness as
       integration tests; happy path untouched.
 - [x] `toPathKey` / `normalizeFsPath` helpers in `Shared/utils` with win32
       tests (exported via `Shared/utils/public-api.ts`).
-- [ ] `models` table + `ModelRepo` (incl. `getByArchivePathOrNull`) and
+- [x] `models` table + `ModelRepo` (incl. `getByArchivePathOrNull`) and
       `TasksWorkflowEntity.archivePath` + `hasActiveByArchivePath` ready for
       stages 5–6.
 - [ ] Worker manager payload cast removed.

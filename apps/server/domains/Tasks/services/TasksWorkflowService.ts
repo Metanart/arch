@@ -23,6 +23,8 @@ export interface ITasksWorkflowService {
   createWorkflow(input: {
     name: string
     sourceId?: string | null
+    /** нормализованный путь исходного архива (дедуп сканера, stage 6) */
+    archivePath?: string | null
   }): Promise<TTasksWorkflowServerDTO>
 
   /**
@@ -102,10 +104,12 @@ export class TasksWorkflowService implements ITasksWorkflowService {
   async createWorkflow(input: {
     name: string
     sourceId?: string | null
+    archivePath?: string | null
   }): Promise<TTasksWorkflowServerDTO> {
     return TasksWorkflowRepo.create({
       name: input.name,
       sourceId: input.sourceId ?? null,
+      archivePath: input.archivePath ?? null,
       status: STATUS.PENDING
     })
   }

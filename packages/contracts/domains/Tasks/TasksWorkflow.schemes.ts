@@ -8,7 +8,8 @@ const TasksWorkflowSchema = z.object({
   id: z.string(),
   name: z.string(),
   sourceId: z.string().nullable(),
-  status: z.enum(STATUS)
+  status: z.enum(STATUS),
+  archivePath: z.string().nullable()
 })
 
 const TasksWorkflowWithTasksSchema = TasksWorkflowSchema.extend({
@@ -25,7 +26,8 @@ const UpdateTasksWorkflowBaseSchema = z.object({
 const CreateTasksWorkflowBaseSchema = z.object({
   status: z.enum(STATUS),
   name: z.string(),
-  sourceId: z.string().nullable().optional()
+  sourceId: z.string().nullable().optional(),
+  archivePath: z.string().nullable().optional()
 })
 
 export const TasksWorkflowServerSchema = TasksWorkflowSchema

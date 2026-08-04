@@ -1,0 +1,1 @@
+export { ModelEntity } from './ModelEntity'

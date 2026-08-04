@@ -1,5 +1,6 @@
 import { DataSource } from 'typeorm'
 
+import { ModelEntity } from '@/Models/entities'
 import { SettingsEntity } from '@/Settings/entities'
 import { SourceEntity } from '@/Sources/entities'
 import { TaskDependencyEntity, TaskEntity, TasksWorkflowEntity } from '@/Tasks/entities'
@@ -9,6 +10,7 @@ let dataSource: DataSource | null = null
 export const appEntities = [
   SettingsEntity,
   SourceEntity,
+  ModelEntity,
   TaskEntity,
   TasksWorkflowEntity,
   TaskDependencyEntity

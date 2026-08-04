@@ -1,6 +1,7 @@
-import { FindOptionsWhere } from 'typeorm'
+import { FindOptionsWhere, In, IsNull, Not } from 'typeorm'
 
 import {
+  STATUS,
   TasksWorkflowServerSchema,
   TasksWorkflowWithTasksServerSchema,
   TCreateTasksWorkflowServerDTO,
@@ -13,17 +14,21 @@ import { AppError } from '@arch/utils'
 
 import { getDataSource } from '@/Shared/database'
 import { createEntity, removeEntity, updateEntity } from '@/Shared/repo'
+import { toPathKey } from '@/Shared/utils'
 
 import { TasksWorkflowEntity } from '../entities/TasksWorkflowEntity'
 
 function mapCreateDtoToEntityPayload(dto: TCreateTasksWorkflowServerDTO): {
   name: string
   status: TCreateTasksWorkflowServerDTO['status']
+  archivePath: string | null
   source?: { id: string }
 } {
   const { sourceId, ...rest } = dto
   return {
     ...rest,
+    // явный null: схема ответа требует ключ, а save возвращает только заданные поля
+    archivePath: dto.archivePath ?? null,
     ...(sourceId != null ? { source: { id: sourceId } } : {})
   }
 }
@@ -123,8 +128,28 @@ async function getTasksWorkflowByIdWithTasks(
   return TasksWorkflowWithTasksServerSchema.parse(entity)
 }
 
+/**
+ * Есть ли активный (PENDING/RUNNING/PAUSED) workflow по этому архиву.
+ * `pathKey` — результат `toPathKey`; сравнение хранимых путей идёт тоже
+ * через `toPathKey`, поэтому регистр/сепараторы не влияют (дедуп stage 6).
+ */
+async function hasActiveTasksWorkflowByArchivePath(pathKey: string): Promise<boolean> {
+  const tasksWorkflowRepository = getDataSource().getRepository(TasksWorkflowEntity)
+  const entities = await tasksWorkflowRepository.find({
+    select: ['archivePath'],
+    where: {
+      status: In([STATUS.PENDING, STATUS.RUNNING, STATUS.PAUSED]),
+      archivePath: Not(IsNull())
+    }
+  })
+  return entities.some(
+    (entity) => entity.archivePath != null && toPathKey(entity.archivePath) === pathKey
+  )
+}
+
 export const TasksWorkflowRepo = {
   create: createTasksWorkflow,
+  hasActiveByArchivePath: hasActiveTasksWorkflowByArchivePath,
   getAll: getAllTasksWorkflows,
   getAllFiltered: getAllTasksWorkflowsFiltered,
   getById: getTasksWorkflowById,
