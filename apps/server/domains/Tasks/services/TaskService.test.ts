@@ -220,6 +220,33 @@ describe('TaskService', () => {
       expect(reloaded?.leaseUntil?.getTime()).toBe(heartbeatAt.getTime() + LEASE_MS)
     })
 
+    it('does not resurrect a canceled task', async () => {
+      const task = await service.createTask({
+        workflowId: workflow.id,
+        type: TASK_TYPE.EXTRACT_ARCHIVE,
+        payload: {}
+      })
+      await service.claimNextRunnableTask({
+        workerId: WORKER_ID,
+        now: new Date(),
+        leaseDurationMs: LEASE_MS
+      })
+      await service.cancelTask(task.id)
+
+      await expect(
+        service.heartbeat({
+          taskId: task.id,
+          workerId: WORKER_ID,
+          now: new Date(),
+          leaseDurationMs: LEASE_MS
+        })
+      ).rejects.toThrow()
+
+      const reloaded = await service.getTaskById(task.id)
+      expect(reloaded?.status).toBe(STATUS.CANCELED)
+      expect(reloaded?.leaseUntil).toBeNull()
+    })
+
     it('throws for a worker that does not own the task', async () => {
       const task = await service.createTask({
         workflowId: workflow.id,
@@ -244,6 +271,26 @@ describe('TaskService', () => {
   })
 
   describe('completeTask', () => {
+    it('does not clobber a cancel that landed while the task was executing', async () => {
+      const task = await service.createTask({
+        workflowId: workflow.id,
+        type: TASK_TYPE.EXTRACT_ARCHIVE,
+        payload: {}
+      })
+      await service.claimNextRunnableTask({
+        workerId: WORKER_ID,
+        now: new Date(),
+        leaseDurationMs: LEASE_MS
+      })
+      await service.cancelTask(task.id)
+
+      await expect(
+        service.completeTask({ taskId: task.id, workerId: WORKER_ID, finishedAt: new Date() })
+      ).rejects.toThrow()
+
+      expect((await service.getTaskById(task.id))?.status).toBe(STATUS.CANCELED)
+    })
+
     it('sets COMPLETED with finishedAt and releases the lease', async () => {
       const task = await service.createTask({
         workflowId: workflow.id,
@@ -328,6 +375,62 @@ describe('TaskService', () => {
       expect(reloaded?.errorMessage).toBe('fatal')
       expect(reloaded?.nextRunAt).toBeNull()
       expect(reloaded?.finishedAt?.getTime()).toBe(now.getTime())
+    })
+  })
+
+  describe('requeueRunningTasks / requeueExpiredLeases', () => {
+    it('returns running tasks to PENDING and clears the lease', async () => {
+      const task = await service.createTask({
+        workflowId: workflow.id,
+        type: TASK_TYPE.EXTRACT_ARCHIVE,
+        payload: {}
+      })
+      await service.claimNextRunnableTask({
+        workerId: WORKER_ID,
+        now: new Date(),
+        leaseDurationMs: LEASE_MS
+      })
+
+      const requeued = await service.requeueRunningTasks({ now: new Date() })
+      expect(requeued).toBe(1)
+
+      const reloaded = await service.getTaskById(task.id)
+      expect(reloaded?.status).toBe(STATUS.PENDING)
+      expect(reloaded?.takenBy).toBeNull()
+      expect(reloaded?.leaseUntil).toBeNull()
+    })
+
+    it('requeueExpiredLeases touches only tasks with an expired lease', async () => {
+      const expiredTask = await service.createTask({
+        workflowId: workflow.id,
+        type: TASK_TYPE.EXTRACT_ARCHIVE,
+        payload: {},
+        priority: 10
+      })
+      const aliveTask = await service.createTask({
+        workflowId: workflow.id,
+        type: TASK_TYPE.NORMALIZE_FILES,
+        payload: {}
+      })
+      await service.claimNextRunnableTask({
+        workerId: 'hung-worker',
+        now: new Date(),
+        leaseDurationMs: 1
+      })
+      await service.claimNextRunnableTask({
+        workerId: WORKER_ID,
+        now: new Date(),
+        leaseDurationMs: LEASE_MS
+      })
+
+      // Аренда «зависшего» воркера (1мс) истекает
+      await new Promise((resolve) => setTimeout(resolve, 10))
+
+      const requeued = await service.requeueExpiredLeases(new Date())
+      expect(requeued).toBe(1)
+
+      expect((await service.getTaskById(expiredTask.id))?.status).toBe(STATUS.PENDING)
+      expect((await service.getTaskById(aliveTask.id))?.status).toBe(STATUS.RUNNING)
     })
   })
 

@@ -13,6 +13,7 @@ import { createAppDataSource } from '@/Shared/database'
 import { setupSharedIpcHandlers } from '@/Shared/ipc'
 import { getDefaultAppPaths } from '@/Shared/utils'
 import { setupSourcesIpcListeners } from '@/Sources/ipc'
+import { createTasksOrchestrator, ITasksOrchestrator } from '@/Tasks/orchestrator'
 
 import icon from '../../resources/icon.png?asset'
 
@@ -89,6 +90,10 @@ async function bootstrap(): Promise<void> {
   logger.log('Setting up sources IPC listeners')
   setupSourcesIpcListeners()
 
+  logger.log('Starting tasks orchestrator')
+  tasksOrchestrator = createTasksOrchestrator()
+  await tasksOrchestrator.start()
+
   createWindow()
 
   app.on('activate', () => {
@@ -98,9 +103,28 @@ async function bootstrap(): Promise<void> {
 
 logger.log('Starting server')
 
+let tasksOrchestrator: ITasksOrchestrator | null = null
+let orchestratorStopped = false
+
 bootstrap().catch((error) => {
   logger.error('Fatal bootstrap error', error)
   app.quit()
+})
+
+const ORCHESTRATOR_STOP_TIMEOUT_MS = 5_000
+
+app.on('before-quit', (event) => {
+  if (orchestratorStopped || !tasksOrchestrator) return
+  event.preventDefault()
+  orchestratorStopped = true
+  // Если stop завис — всё равно выходим: незавершённые задачи
+  // подберёт recovery при следующем старте
+  const stopTimeout = new Promise<void>((resolve) => {
+    setTimeout(resolve, ORCHESTRATOR_STOP_TIMEOUT_MS)
+  })
+  Promise.race([tasksOrchestrator.stop(), stopTimeout])
+    .catch((error) => logger.error('Failed to stop tasks orchestrator', error))
+    .finally(() => app.quit())
 })
 
 app.on('window-all-closed', () => {

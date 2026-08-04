@@ -1,9 +1,9 @@
 import { TTaskType } from '@arch/contracts'
 
-import { TaskWorkerClient } from './TaskWorkerClient'
+import { NO_REQUEST_TIMEOUT, TaskWorkerClient } from './TaskWorkerClient'
 
-type TQueuedTask = { taskId: string; type: TTaskType; payload: unknown }
-type TBusyEntry = { taskId: string; startMs: number }
+type TTaskInput = { taskId: string; type: TTaskType; payload: unknown }
+type TBusyEntry = { taskId: string; startMs: number; watchdogId: NodeJS.Timeout | null }
 
 export interface ITaskWorkerManager {
   /**
@@ -32,9 +32,11 @@ export interface ITaskWorkerManager {
   getMaxWorkers(): number
 
   /**
-   * Отправить задачу на выполнение
+   * Отправить задачу на выполнение.
+   * Возвращает false, если пул не запущен или нет свободного воркера —
+   * очередь живёт в БД, менеджер задачи не буферизует.
    */
-  executeTask(input: { taskId: string; type: TTaskType; payload: unknown }): Promise<void>
+  executeTask(input: { taskId: string; type: TTaskType; payload: unknown }): boolean
 
   /**
    * Подписаться на событие успешного выполнения задачи
@@ -65,6 +67,14 @@ export interface ITaskWorkerManager {
 
 const DEFAULT_MAX_WORKERS = 4
 
+/**
+ * Страховка от намертво зависшего worker-треда: lease/heartbeat ловит только
+ * падение всего процесса, а бесконечный цикл внутри воркера — нет (heartbeat
+ * продлевал бы аренду вечно). По истечении таймаута воркер терминируется
+ * и заменяется свежим, задача получает fail (и уйдёт в ретрай).
+ */
+const DEFAULT_TASK_TIMEOUT_MS = 10 * 60_000
+
 type TCompletedHandler = (event: {
   taskId: string
   result?: unknown
@@ -80,16 +90,17 @@ type TProgressHandler = (event: {
 
 export class TaskWorkerManager implements ITaskWorkerManager {
   private readonly maxWorkers: number
+  private readonly taskTimeoutMs: number
   private workers: TaskWorkerClient[] = []
   private busy = new Map<TaskWorkerClient, TBusyEntry>()
-  private taskQueue: TQueuedTask[] = []
   private completedHandlers: TCompletedHandler[] = []
   private failedHandlers: TFailedHandler[] = []
   private progressHandlers: TProgressHandler[] = []
   private started = false
 
-  constructor(options: { maxWorkers?: number } = {}) {
+  constructor(options: { maxWorkers?: number; taskTimeoutMs?: number } = {}) {
     this.maxWorkers = options.maxWorkers ?? DEFAULT_MAX_WORKERS
+    this.taskTimeoutMs = options.taskTimeoutMs ?? DEFAULT_TASK_TIMEOUT_MS
   }
 
   async start(): Promise<void> {
@@ -100,10 +111,12 @@ export class TaskWorkerManager implements ITaskWorkerManager {
 
   async stop(): Promise<void> {
     if (!this.started) return
+    for (const entry of this.busy.values()) {
+      if (entry.watchdogId) clearTimeout(entry.watchdogId)
+    }
     await Promise.all(this.workers.map((w) => w.terminate()))
     this.workers = []
     this.busy.clear()
-    this.taskQueue = []
     this.started = false
   }
 
@@ -119,16 +132,11 @@ export class TaskWorkerManager implements ITaskWorkerManager {
     return this.maxWorkers
   }
 
-  executeTask(input: { taskId: string; type: TTaskType; payload: unknown }): Promise<void> {
-    if (!this.started || this.workers.length === 0) {
-      return Promise.resolve()
+  executeTask(input: { taskId: string; type: TTaskType; payload: unknown }): boolean {
+    if (!this.started || !this.hasAvailableWorker()) {
+      return false
     }
-    if (this.hasAvailableWorker()) {
-      this.runOnIdleWorker(input)
-      return Promise.resolve()
-    }
-    this.taskQueue.push(input)
-    return Promise.resolve()
+    return this.runOnIdleWorker(input)
   }
 
   onTaskCompleted(
@@ -158,44 +166,68 @@ export class TaskWorkerManager implements ITaskWorkerManager {
     return this.workers.find((w) => !this.busy.has(w))
   }
 
-  private runOnIdleWorker(input: TQueuedTask): void {
+  private runOnIdleWorker(input: TTaskInput): boolean {
     const worker = this.getIdleWorker()
-    if (!worker) return
+    if (!worker) return false
     const startMs = Date.now()
-    this.busy.set(worker, { taskId: input.taskId, startMs })
+    const watchdogId =
+      this.taskTimeoutMs > 0
+        ? setTimeout(() => this.handleTaskTimeout(worker), this.taskTimeoutMs)
+        : null
+    this.busy.set(worker, { taskId: input.taskId, startMs, watchdogId })
     worker
-      .sendRequest(input.type, input.payload as unknown as { value: number } | { dirPath: string })
+      .sendRequest(
+        input.type,
+        input.payload as unknown as { value: number } | { dirPath: string },
+        NO_REQUEST_TIMEOUT
+      )
       .then((response) => {
-        const entry = this.busy.get(worker)
-        this.busy.delete(worker)
-        const durationMs = Date.now() - startMs
+        const entry = this.releaseWorker(worker, input.taskId)
+        if (!entry) return
         const result =
           'payload' in response ? (response as { payload: unknown }).payload : undefined
         this.emitCompleted({
-          taskId: entry?.taskId ?? input.taskId,
+          taskId: entry.taskId,
           result,
-          durationMs
+          durationMs: Date.now() - startMs
         })
-        this.processQueue()
       })
       .catch((error) => {
-        const entry = this.busy.get(worker)
-        this.busy.delete(worker)
-        const durationMs = Date.now() - startMs
+        const entry = this.releaseWorker(worker, input.taskId)
+        if (!entry) return
         this.emitFailed({
-          taskId: entry?.taskId ?? input.taskId,
+          taskId: entry.taskId,
           error: error instanceof Error ? error : new Error(String(error)),
-          durationMs
+          durationMs: Date.now() - startMs
         })
-        this.processQueue()
       })
+    return true
   }
 
-  private processQueue(): void {
-    while (this.taskQueue.length > 0 && this.hasAvailableWorker()) {
-      const next = this.taskQueue.shift()
-      if (next) this.runOnIdleWorker(next)
-    }
+  /**
+   * Снять занятость воркера; null — если задача уже обработана watchdog'ом
+   */
+  private releaseWorker(worker: TaskWorkerClient, taskId: string): TBusyEntry | null {
+    const entry = this.busy.get(worker)
+    if (!entry || entry.taskId !== taskId) return null
+    if (entry.watchdogId) clearTimeout(entry.watchdogId)
+    this.busy.delete(worker)
+    return entry
+  }
+
+  private handleTaskTimeout(worker: TaskWorkerClient): void {
+    const entry = this.busy.get(worker)
+    if (!entry) return
+    this.busy.delete(worker)
+    // Зависший воркер терминируем и заменяем свежим, чтобы пул не деградировал
+    const workerIndex = this.workers.indexOf(worker)
+    if (workerIndex >= 0) this.workers[workerIndex] = new TaskWorkerClient()
+    void worker.terminate().catch(() => null)
+    this.emitFailed({
+      taskId: entry.taskId,
+      error: new Error(`Task execution exceeded ${this.taskTimeoutMs}ms, worker terminated`),
+      durationMs: Date.now() - entry.startMs
+    })
   }
 
   private emitCompleted(event: { taskId: string; result?: unknown; durationMs: number }): void {

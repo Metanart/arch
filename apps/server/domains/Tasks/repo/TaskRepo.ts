@@ -1,4 +1,4 @@
-import { In, LessThanOrEqual } from 'typeorm'
+import { FindOptionsWhere, In, LessThan, LessThanOrEqual } from 'typeorm'
 
 import {
   STATUS,
@@ -80,6 +80,59 @@ async function tryClaimTask(
     const entity = await taskRepository.findOne({ where: { id: taskId } })
     return entity ? TaskServerSchema.parse(entity) : null
   })
+}
+
+/**
+ * Условное обновление: применяется только если задача всё ещё RUNNING
+ * и принадлежит воркеру. Защита от гонки с cancelTask: отмена, успевшая
+ * между чтением и записью, не будет затёрта.
+ */
+async function updateIfOwnedAndRunning(
+  taskId: string,
+  workerId: string,
+  patch: Partial<
+    Pick<
+      TaskEntity,
+      'status' | 'takenBy' | 'leaseUntil' | 'attempts' | 'nextRunAt' | 'finishedAt' | 'errorMessage'
+    >
+  >
+): Promise<boolean> {
+  const taskRepository = getDataSource().getRepository(TaskEntity)
+  const result = await taskRepository.update(
+    { id: taskId, takenBy: workerId, status: STATUS.RUNNING },
+    patch
+  )
+  return (result.affected ?? 0) === 1
+}
+
+async function requeueRunningTasks(now: Date, taskIds?: string[]): Promise<number> {
+  const taskRepository = getDataSource().getRepository(TaskEntity)
+  const where: FindOptionsWhere<TaskEntity> = { status: STATUS.RUNNING }
+  if (taskIds) {
+    if (taskIds.length === 0) return 0
+    where.id = In(taskIds)
+  }
+  const result = await taskRepository.update(where, {
+    status: STATUS.PENDING,
+    takenBy: null,
+    leaseUntil: null,
+    nextRunAt: now
+  })
+  return result.affected ?? 0
+}
+
+async function requeueExpiredLeases(now: Date): Promise<number> {
+  const taskRepository = getDataSource().getRepository(TaskEntity)
+  const result = await taskRepository.update(
+    { status: STATUS.RUNNING, leaseUntil: LessThan(now) },
+    {
+      status: STATUS.PENDING,
+      takenBy: null,
+      leaseUntil: null,
+      nextRunAt: now
+    }
+  )
+  return result.affected ?? 0
 }
 
 async function cancelActiveTasksByWorkflowId(
@@ -194,6 +247,9 @@ export const TaskRepo = {
   getByWorkflowId,
   getPendingRunnable,
   tryClaimTask,
+  updateIfOwnedAndRunning,
+  requeueRunningTasks,
+  requeueExpiredLeases,
   cancelActiveTasksByWorkflowId,
   createTaskWithDependencies,
   createTasksBatch,

@@ -20,14 +20,39 @@ function ensureTaskFound(
   }
 }
 
-function ensureTakenBy(task: TTaskServerDTO, workerId: string): void {
-  if (task.takenBy !== workerId) {
+/**
+ * Диагностика неудавшегося условного обновления: задача исчезла,
+ * принадлежит другому воркеру или уже не RUNNING (например, отменена)
+ */
+async function throwOwnershipError(taskId: string, workerId: string): Promise<never> {
+  const taskDto = await TaskRepo.getByIdOrNull(taskId)
+  ensureTaskFound(taskDto, taskId)
+  if (taskDto.takenBy !== workerId) {
     throw new AppError({
       ...appContext,
       code: 'TASK_NOT_OWNED_BY_WORKER',
-      message: `Task ${task.id} is not owned by worker ${workerId}`
+      message: `Task ${taskId} is not owned by worker ${workerId}`
     })
   }
+  throw new AppError({
+    ...appContext,
+    code: 'TASK_NOT_RUNNING',
+    message: `Task ${taskId} is not RUNNING (status: ${taskDto.status})`
+  })
+}
+
+/** Коды ошибок, означающие «задача больше не наша» (в отличие от временных сбоев БД) */
+export const TASK_OWNERSHIP_ERROR_CODES = [
+  'TASK_NOT_FOUND',
+  'TASK_NOT_OWNED_BY_WORKER',
+  'TASK_NOT_RUNNING'
+] as const
+
+export function isTaskOwnershipError(error: unknown): boolean {
+  return (
+    error instanceof AppError &&
+    (TASK_OWNERSHIP_ERROR_CODES as readonly string[]).includes(String(error.code))
+  )
 }
 
 export interface ITaskService {
@@ -79,6 +104,17 @@ export interface ITaskService {
   getTaskById(taskId: string): Promise<TTaskServerDTO | null>
 
   getTasksByWorkflow(workflowId: string): Promise<TTaskServerDTO[]>
+
+  /**
+   * Вернуть RUNNING-задачи в PENDING (для graceful shutdown и recovery после падения).
+   * Без taskIds — все RUNNING-задачи.
+   */
+  requeueRunningTasks(input: { now: Date; taskIds?: string[] }): Promise<number>
+
+  /**
+   * Вернуть в PENDING задачи с истёкшей арендой (зависшие воркеры)
+   */
+  requeueExpiredLeases(now: Date): Promise<number>
 }
 
 export class TaskService implements ITaskService {
@@ -135,6 +171,9 @@ export class TaskService implements ITaskService {
     now: Date
     leaseDurationMs: number
   }): Promise<TTaskServerDTO | null> {
+    // @TODO(производительность): грузит всех кандидатов без LIMIT и проверяет
+    // зависимости по одному запросу на кандидата — O(n²) на больших очередях.
+    // При необходимости: LIMIT + JOIN по незакрытым зависимостям.
     const candidates = await TaskRepo.getPendingRunnable(input.now)
     const available = candidates.filter(
       (candidateTaskDto) =>
@@ -161,40 +200,20 @@ export class TaskService implements ITaskService {
     now: Date
     leaseDurationMs: number
   }): Promise<void> {
-    const taskDto = await TaskRepo.getByIdOrNull(input.taskId)
-    ensureTaskFound(taskDto, input.taskId)
-    if (taskDto.takenBy !== input.workerId) {
-      throw new AppError({
-        ...appContext,
-        code: 'TASK_NOT_OWNED_BY_WORKER',
-        message: `Task ${input.taskId} is not owned by worker ${input.workerId}`
-      })
-    }
-    if (taskDto.status !== STATUS.RUNNING) {
-      throw new AppError({
-        ...appContext,
-        code: 'TASK_NOT_RUNNING',
-        message: `Task ${input.taskId} is not RUNNING`
-      })
-    }
-    await TaskRepo.update({
-      id: input.taskId,
-      status: taskDto.status,
+    const updated = await TaskRepo.updateIfOwnedAndRunning(input.taskId, input.workerId, {
       leaseUntil: new Date(input.now.getTime() + input.leaseDurationMs)
     })
+    if (!updated) await throwOwnershipError(input.taskId, input.workerId)
   }
 
   async completeTask(input: { taskId: string; workerId: string; finishedAt: Date }): Promise<void> {
-    const taskDto = await TaskRepo.getByIdOrNull(input.taskId)
-    ensureTaskFound(taskDto, input.taskId)
-    ensureTakenBy(taskDto, input.workerId)
-    await TaskRepo.update({
-      id: input.taskId,
+    const updated = await TaskRepo.updateIfOwnedAndRunning(input.taskId, input.workerId, {
       status: STATUS.COMPLETED,
       takenBy: null,
       leaseUntil: null,
       finishedAt: input.finishedAt
     })
+    if (!updated) await throwOwnershipError(input.taskId, input.workerId)
   }
 
   async failTask(input: {
@@ -205,32 +224,30 @@ export class TaskService implements ITaskService {
   }): Promise<void> {
     const taskDto = await TaskRepo.getByIdOrNull(input.taskId)
     ensureTaskFound(taskDto, input.taskId)
-    ensureTakenBy(taskDto, input.workerId)
     const attempts = (taskDto.attempts ?? 0) + 1
     const maxAttempts = taskDto.maxAttempts ?? 3
     const nextRunAt = new Date(input.now.getTime() + 1000 * Math.pow(2, attempts))
-    if (attempts >= maxAttempts) {
-      await TaskRepo.update({
-        id: input.taskId,
-        status: STATUS.FAILED,
-        takenBy: null,
-        leaseUntil: null,
-        errorMessage: input.error,
-        attempts,
-        nextRunAt: null,
-        finishedAt: input.now
-      })
-    } else {
-      await TaskRepo.update({
-        id: input.taskId,
-        status: STATUS.PENDING,
-        takenBy: null,
-        leaseUntil: null,
-        errorMessage: input.error,
-        attempts,
-        nextRunAt
-      })
-    }
+    const patch =
+      attempts >= maxAttempts
+        ? {
+            status: STATUS.FAILED,
+            takenBy: null,
+            leaseUntil: null,
+            errorMessage: input.error,
+            attempts,
+            nextRunAt: null,
+            finishedAt: input.now
+          }
+        : {
+            status: STATUS.PENDING,
+            takenBy: null,
+            leaseUntil: null,
+            errorMessage: input.error,
+            attempts,
+            nextRunAt
+          }
+    const updated = await TaskRepo.updateIfOwnedAndRunning(input.taskId, input.workerId, patch)
+    if (!updated) await throwOwnershipError(input.taskId, input.workerId)
   }
 
   async pauseTask(taskId: string): Promise<void> {
@@ -277,5 +294,13 @@ export class TaskService implements ITaskService {
 
   async getTasksByWorkflow(workflowId: string): Promise<TTaskServerDTO[]> {
     return TaskRepo.getByWorkflowId(workflowId)
+  }
+
+  async requeueRunningTasks(input: { now: Date; taskIds?: string[] }): Promise<number> {
+    return TaskRepo.requeueRunningTasks(input.now, input.taskIds)
+  }
+
+  async requeueExpiredLeases(now: Date): Promise<number> {
+    return TaskRepo.requeueExpiredLeases(now)
   }
 }

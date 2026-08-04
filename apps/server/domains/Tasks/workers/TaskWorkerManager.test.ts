@@ -16,7 +16,7 @@ vi.mock('./TaskWorkerClient', () => {
       mockConstructor()
     }
   }
-  return { TaskWorkerClient: MockTaskWorkerClient }
+  return { TaskWorkerClient: MockTaskWorkerClient, NO_REQUEST_TIMEOUT: 0 }
 })
 
 describe('TaskWorkerManager', () => {
@@ -85,15 +85,16 @@ describe('TaskWorkerManager', () => {
         payload: { result: 10 }
       })
 
-      await manager.executeTask({
+      const dispatched = manager.executeTask({
         taskId: 't1',
         type: TASK_TYPE.MULTIPLY,
         payload: { value: 5 }
       })
+      expect(dispatched).toBe(true)
 
       await vi.waitFor(
         () => {
-          expect(mockSendRequest).toHaveBeenCalledWith(TASK_TYPE.MULTIPLY, { value: 5 })
+          expect(mockSendRequest).toHaveBeenCalledWith(TASK_TYPE.MULTIPLY, { value: 5 }, 0)
           expect(completed).toHaveBeenCalledWith(
             expect.objectContaining({
               taskId: 't1',
@@ -113,7 +114,7 @@ describe('TaskWorkerManager', () => {
       const err = new Error('worker error')
       mockSendRequest.mockRejectedValueOnce(err)
 
-      await manager.executeTask({
+      manager.executeTask({
         taskId: 't2',
         type: TASK_TYPE.MULTIPLY,
         payload: { value: 1 }
@@ -133,7 +134,7 @@ describe('TaskWorkerManager', () => {
       )
     })
 
-    it('queues task when no worker available and runs when worker frees', async () => {
+    it('returns false when all workers are busy and true again after a worker frees', async () => {
       await manager.start()
       const completed = vi.fn().mockResolvedValue(undefined)
       manager.onTaskCompleted(completed)
@@ -151,33 +152,82 @@ describe('TaskWorkerManager', () => {
         .mockReturnValueOnce(secondPromise)
         .mockResolvedValueOnce({ requestId: 3, type: TASK_TYPE.MULTIPLY, payload: { result: 4 } })
 
-      await manager.executeTask({ taskId: 't3', type: TASK_TYPE.MULTIPLY, payload: { value: 2 } })
-      await manager.executeTask({ taskId: 't4', type: TASK_TYPE.MULTIPLY, payload: { value: 2 } })
-      await manager.executeTask({ taskId: 't5', type: TASK_TYPE.MULTIPLY, payload: { value: 2 } })
+      expect(
+        manager.executeTask({ taskId: 't3', type: TASK_TYPE.MULTIPLY, payload: { value: 2 } })
+      ).toBe(true)
+      expect(
+        manager.executeTask({ taskId: 't4', type: TASK_TYPE.MULTIPLY, payload: { value: 2 } })
+      ).toBe(true)
+      expect(
+        manager.executeTask({ taskId: 't5', type: TASK_TYPE.MULTIPLY, payload: { value: 2 } })
+      ).toBe(false)
+      expect(manager.hasAvailableWorker()).toBe(false)
 
-      expect(mockSendRequest).toHaveBeenCalledTimes(2)
       resolveFirst!({ requestId: 1, type: TASK_TYPE.MULTIPLY, payload: { result: 4 } })
-      await Promise.resolve()
       resolveSecond!({ requestId: 2, type: TASK_TYPE.MULTIPLY, payload: { result: 4 } })
 
       await vi.waitFor(
         () => {
+          expect(completed).toHaveBeenCalledTimes(2)
+          expect(manager.hasAvailableWorker()).toBe(true)
+        },
+        { timeout: 500 }
+      )
+
+      expect(
+        manager.executeTask({ taskId: 't5', type: TASK_TYPE.MULTIPLY, payload: { value: 2 } })
+      ).toBe(true)
+      await vi.waitFor(
+        () => {
           expect(completed).toHaveBeenCalledTimes(3)
-          const taskIds = completed.mock.calls.map((c) => c[0].taskId)
-          expect(taskIds).toContain('t3')
-          expect(taskIds).toContain('t4')
-          expect(taskIds).toContain('t5')
-          expect(mockSendRequest).toHaveBeenCalledTimes(3)
         },
         { timeout: 500 }
       )
     })
 
-    it('executeTask when not started returns without throwing', async () => {
-      await expect(
+    it('executeTask when not started returns false', () => {
+      expect(
         manager.executeTask({ taskId: 't0', type: TASK_TYPE.MULTIPLY, payload: { value: 1 } })
-      ).resolves.toBeUndefined()
+      ).toBe(false)
       expect(mockSendRequest).not.toHaveBeenCalled()
+    })
+  })
+
+  describe('task timeout watchdog', () => {
+    it('terminates a hung worker, replaces it and emits onTaskFailed', async () => {
+      const watchdogManager = new TaskWorkerManager({ maxWorkers: 1, taskTimeoutMs: 30 })
+      await watchdogManager.start()
+      const failed = vi.fn().mockResolvedValue(undefined)
+      watchdogManager.onTaskFailed(failed)
+
+      // Запрос, который никогда не завершится — «зависший» воркер
+      mockSendRequest.mockReturnValueOnce(new Promise(() => null))
+
+      expect(
+        watchdogManager.executeTask({
+          taskId: 'hung',
+          type: TASK_TYPE.MULTIPLY,
+          payload: { value: 1 }
+        })
+      ).toBe(true)
+      expect(watchdogManager.hasAvailableWorker()).toBe(false)
+
+      await vi.waitFor(
+        () => {
+          expect(failed).toHaveBeenCalledWith(
+            expect.objectContaining({
+              taskId: 'hung',
+              error: expect.objectContaining({ message: expect.stringContaining('exceeded') })
+            })
+          )
+          expect(mockTerminate).toHaveBeenCalledTimes(1)
+          // Воркер заменён свежим — пул снова доступен
+          expect(watchdogManager.hasAvailableWorker()).toBe(true)
+        },
+        { timeout: 1000 }
+      )
+
+      await watchdogManager.stop()
     })
   })
 
@@ -194,7 +244,7 @@ describe('TaskWorkerManager', () => {
         payload: { result: 0 }
       })
 
-      await manager.executeTask({ taskId: 't6', type: TASK_TYPE.MULTIPLY, payload: { value: 0 } })
+      manager.executeTask({ taskId: 't6', type: TASK_TYPE.MULTIPLY, payload: { value: 0 } })
 
       await vi.waitFor(
         () => {

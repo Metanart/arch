@@ -24,12 +24,16 @@ function resolveTaskWorkerEntryPath(): string {
 
 const DEFAULT_REQUEST_TIMEOUT_MS = 5_000
 
+/** timeoutMs = NO_REQUEST_TIMEOUT отключает таймаут запроса — для задач очереди,
+ * где зависание обнаруживается через lease/heartbeat, а не через таймаут */
+export const NO_REQUEST_TIMEOUT = 0
+
 type TPendingRequest<GType extends TTaskType> = {
   request: TTaskWorkerRequestByType<GType>
   promise: Promise<TTaskWorkerResponseByType<GType>>
   resolve: (value: TTaskWorkerResponseByType<GType>) => void
   reject: (error: Error) => void
-  timeoutId: NodeJS.Timeout
+  timeoutId: NodeJS.Timeout | null
 }
 
 export class TaskWorkerClient {
@@ -74,7 +78,7 @@ export class TaskWorkerClient {
       return
     }
 
-    clearTimeout(pendingRequest.timeoutId)
+    if (pendingRequest.timeoutId !== null) clearTimeout(pendingRequest.timeoutId)
     return this.pendingRequests.delete(requestId)
   }
 
@@ -131,7 +135,7 @@ export class TaskWorkerClient {
       )
     }
 
-    const timeoutId = setTimeout(rejectOnTimeout, timeoutMs)
+    const timeoutId = timeoutMs > 0 ? setTimeout(rejectOnTimeout, timeoutMs) : null
 
     const newPendingRequest: TPendingRequest<GType> = {
       request: request,
