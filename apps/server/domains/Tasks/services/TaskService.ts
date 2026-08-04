@@ -102,11 +102,10 @@ export class TaskService implements ITaskService {
     maxAttempts?: number
     dependsOnTaskIds?: string[]
   }): Promise<TTaskServerDTO> {
-    const payload = JSON.stringify(input.payload)
     return TaskRepo.createTaskWithDependencies({
       workflowId: input.workflowId,
       type: input.type,
-      payload,
+      payload: input.payload,
       priority: input.priority,
       predictedWeight: input.predictedWeight,
       maxAttempts: input.maxAttempts,
@@ -129,7 +128,7 @@ export class TaskService implements ITaskService {
       workflowId: input.workflowId,
       tasks: input.tasks.map((taskInput) => ({
         type: taskInput.type,
-        payload: JSON.stringify(taskInput.payload),
+        payload: taskInput.payload,
         priority: taskInput.priority,
         predictedWeight: taskInput.predictedWeight,
         maxAttempts: taskInput.maxAttempts,
@@ -200,7 +199,8 @@ export class TaskService implements ITaskService {
       id: input.taskId,
       status: STATUS.COMPLETED,
       takenBy: null,
-      leaseUntil: null
+      leaseUntil: null,
+      finishedAt: input.finishedAt
     })
   }
 
@@ -222,9 +222,10 @@ export class TaskService implements ITaskService {
         status: STATUS.FAILED,
         takenBy: null,
         leaseUntil: null,
-        error: input.error,
+        errorMessage: input.error,
         attempts,
-        nextRunAt: null
+        nextRunAt: null,
+        finishedAt: input.now
       })
     } else {
       await TaskRepo.update({
@@ -232,7 +233,7 @@ export class TaskService implements ITaskService {
         status: STATUS.PENDING,
         takenBy: null,
         leaseUntil: null,
-        error: input.error,
+        errorMessage: input.error,
         attempts,
         nextRunAt
       })
@@ -272,7 +273,8 @@ export class TaskService implements ITaskService {
       id: taskId,
       status: STATUS.CANCELED,
       takenBy: null,
-      leaseUntil: null
+      leaseUntil: null,
+      finishedAt: new Date()
     })
   }
 

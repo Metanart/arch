@@ -52,6 +52,12 @@ export class TaskEntity extends BaseEntity {
   @Column({ type: 'datetime', nullable: true })
   nextRunAt!: Date | null
 
+  @Column({ type: 'datetime', nullable: true })
+  startedAt!: Date | null
+
+  @Column({ type: 'datetime', nullable: true })
+  finishedAt!: Date | null
+
   @Column({ type: 'varchar', nullable: true })
   step!: string | null
 

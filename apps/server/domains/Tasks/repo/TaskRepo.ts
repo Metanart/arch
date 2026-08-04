@@ -72,7 +72,8 @@ async function tryClaimTask(
       {
         takenBy: workerId,
         leaseUntil: new Date(now.getTime() + leaseDurationMs),
-        status: STATUS.RUNNING
+        status: STATUS.RUNNING,
+        startedAt: now
       }
     )
     if (result.affected !== 1) return null
@@ -84,7 +85,7 @@ async function tryClaimTask(
 type CreateTaskWithDependenciesInput = {
   workflowId: string
   type: TTaskType
-  payload: string
+  payload: unknown
   priority?: number
   predictedWeight?: number
   maxAttempts?: number
@@ -121,7 +122,7 @@ async function createTaskWithDependencies(
 
 type CreateTasksBatchTaskInput = {
   type: TTaskType
-  payload: string
+  payload: unknown
   priority?: number
   predictedWeight?: number
   maxAttempts?: number

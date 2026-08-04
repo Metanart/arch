@@ -1,1 +1,1 @@
-export { createAppDataSource, createTestDataSource, getDataSource } from './DataSource'
+export { appEntities, createAppDataSource, createTestDataSource, getDataSource } from './DataSource'
