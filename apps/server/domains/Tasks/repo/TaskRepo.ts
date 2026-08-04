@@ -8,6 +8,7 @@ import {
   TTaskType,
   TUpdateTaskServerDTO
 } from '@arch/contracts'
+import { AppError } from '@arch/utils'
 
 import { getDataSource } from '@/Shared/database'
 import {
@@ -209,6 +210,11 @@ type CreateTasksBatchTaskInput = {
   predictedWeight?: number
   maxAttempts?: number
   dependsOnTaskIds?: string[]
+  /**
+   * Зависимости от задач этого же батча по индексу. Разрешены только строго
+   * меньшие индексы — циклы невозможны по построению.
+   */
+  dependsOnIndexes?: number[]
 }
 
 type CreateTasksBatchInput = {
@@ -216,7 +222,28 @@ type CreateTasksBatchInput = {
   tasks: CreateTasksBatchTaskInput[]
 }
 
+function ensureBatchIndexesValid(tasks: CreateTasksBatchTaskInput[]): void {
+  tasks.forEach((taskInput, taskIndex) => {
+    for (const dependsOnIndex of taskInput.dependsOnIndexes ?? []) {
+      const isValid =
+        Number.isInteger(dependsOnIndex) && dependsOnIndex >= 0 && dependsOnIndex < taskIndex
+      if (!isValid) {
+        throw new AppError({
+          domain: 'Tasks',
+          layer: 'Database',
+          origin: 'TaskRepo',
+          code: 'TASK_BATCH_INDEX_INVALID',
+          message: `Task at index ${taskIndex} depends on invalid batch index ${dependsOnIndex} (only strictly smaller indexes are allowed)`,
+          details: { taskIndex, dependsOnIndex }
+        })
+      }
+    }
+  })
+}
+
 async function createTasksBatch(input: CreateTasksBatchInput): Promise<TTaskServerDTO[]> {
+  // до транзакции: невалидный вход не должен ничего персистить
+  ensureBatchIndexesValid(input.tasks)
   const now = new Date()
   const taskRows: Array<Partial<TaskEntity>> = input.tasks.map((taskInput) => ({
     workflowId: input.workflowId,
@@ -241,6 +268,11 @@ async function createTasksBatch(input: CreateTasksBatchInput): Promise<TTaskServ
       const taskId = savedTasks[index]!.id
       for (const dependsOnTaskId of taskInput.dependsOnTaskIds ?? []) {
         dependencyPayloads.push({ taskId, dependsOnTaskId })
+      }
+      // интра-батчевые рёбра: индексы валидированы выше, после сохранения
+      // резолвятся в реальные id того же батча
+      for (const dependsOnIndex of taskInput.dependsOnIndexes ?? []) {
+        dependencyPayloads.push({ taskId, dependsOnTaskId: savedTasks[dependsOnIndex]!.id })
       }
     })
     if (dependencyPayloads.length > 0) {

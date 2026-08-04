@@ -78,6 +78,8 @@ export interface ITaskService {
       predictedWeight?: number
       maxAttempts?: number
       dependsOnTaskIds?: string[]
+      /** зависимости от задач этого же батча (только строго меньшие индексы) */
+      dependsOnIndexes?: number[]
     }>
   }): Promise<TTaskServerDTO[]>
 
@@ -168,6 +170,7 @@ export class TaskService implements ITaskService {
       predictedWeight?: number
       maxAttempts?: number
       dependsOnTaskIds?: string[]
+      dependsOnIndexes?: number[]
     }>
   }): Promise<TTaskServerDTO[]> {
     return TaskRepo.createTasksBatch({
@@ -178,7 +181,8 @@ export class TaskService implements ITaskService {
         priority: taskInput.priority,
         predictedWeight: taskInput.predictedWeight,
         maxAttempts: taskInput.maxAttempts,
-        dependsOnTaskIds: taskInput.dependsOnTaskIds
+        dependsOnTaskIds: taskInput.dependsOnTaskIds,
+        dependsOnIndexes: taskInput.dependsOnIndexes
       }))
     })
   }

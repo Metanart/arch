@@ -101,6 +101,81 @@ describe('TaskService', () => {
       const dependencyIds = await TaskDependencyRepo.getDependencyTaskIdsByTaskId(batch[0]!.id)
       expect(dependencyIds).toEqual([first.id])
     })
+
+    it('resolves dependsOnIndexes to real ids of the same batch (stage-5 pipeline shape: 5-task chain)', async () => {
+      const batch = await service.createTasksBatch({
+        workflowId: workflow.id,
+        tasks: [
+          { type: TASK_TYPE.EXTRACT_ARCHIVE, payload: {} },
+          { type: TASK_TYPE.NORMALIZE_FILES, payload: {}, dependsOnIndexes: [0] },
+          { type: TASK_TYPE.CREATE_ARCHIVE, payload: {}, dependsOnIndexes: [1] },
+          { type: TASK_TYPE.SCAN_SOURCE, payload: {}, dependsOnIndexes: [2] },
+          { type: TASK_TYPE.MULTIPLY, payload: {}, dependsOnIndexes: [3] }
+        ]
+      })
+
+      expect(batch).toHaveLength(5)
+      const rootDependencyIds = await TaskDependencyRepo.getDependencyTaskIdsByTaskId(batch[0]!.id)
+      expect(rootDependencyIds).toEqual([])
+      for (let index = 1; index < batch.length; index += 1) {
+        const dependencyIds = await TaskDependencyRepo.getDependencyTaskIdsByTaskId(
+          batch[index]!.id
+        )
+        expect(dependencyIds).toEqual([batch[index - 1]!.id])
+      }
+      await expect(dependencyService.areDependenciesResolved(batch[1]!.id)).resolves.toBe(false)
+    })
+
+    it('mixes dependsOnIndexes with external dependsOnTaskIds on one task', async () => {
+      const external = await service.createTask({
+        workflowId: workflow.id,
+        type: TASK_TYPE.EXTRACT_ARCHIVE,
+        payload: {}
+      })
+      const batch = await service.createTasksBatch({
+        workflowId: workflow.id,
+        tasks: [
+          { type: TASK_TYPE.NORMALIZE_FILES, payload: {} },
+          {
+            type: TASK_TYPE.CREATE_ARCHIVE,
+            payload: {},
+            dependsOnTaskIds: [external.id],
+            dependsOnIndexes: [0]
+          }
+        ]
+      })
+
+      const dependencyIds = await TaskDependencyRepo.getDependencyTaskIdsByTaskId(batch[1]!.id)
+      expect(dependencyIds.sort()).toEqual([external.id, batch[0]!.id].sort())
+    })
+
+    it('rejects forward, self, out-of-range and negative indexes without persisting anything', async () => {
+      const invalidIndexCases = [
+        { name: 'forward', tasks: [{ dependsOnIndexes: [1] }, {}] },
+        { name: 'self', tasks: [{}, { dependsOnIndexes: [1] }] },
+        { name: 'out-of-range', tasks: [{}, { dependsOnIndexes: [5] }] },
+        { name: 'negative', tasks: [{}, { dependsOnIndexes: [-1] }] }
+      ]
+
+      for (const invalidCase of invalidIndexCases) {
+        await expect(
+          service.createTasksBatch({
+            workflowId: workflow.id,
+            tasks: invalidCase.tasks.map((taskInput) => ({
+              type: TASK_TYPE.MULTIPLY,
+              payload: {},
+              ...taskInput
+            }))
+          }),
+          `case: ${invalidCase.name}`
+        ).rejects.toMatchObject({
+          kind: 'AppError',
+          code: 'TASK_BATCH_INDEX_INVALID'
+        })
+      }
+
+      expect(await service.getTasksByWorkflow(workflow.id)).toHaveLength(0)
+    })
   })
 
   describe('claimNextRunnableTask', () => {

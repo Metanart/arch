@@ -1,6 +1,6 @@
 # Stage 4 — Pipeline Infrastructure Prep (gap closing for Stage 5)
 
-**Status:** in progress — sections B, C, E done (2026-08-04); A, D, F, G remaining
+**Status:** in progress — sections A, B, C, E done (2026-08-04); D, F, G remaining
 **Depends on:** Stage 3 (orchestrator), progress protocol (already merged)
 **Blocks:** Stage 5 (pipeline tasks), indirectly Stage 6 (scanner integration)
 
@@ -47,7 +47,7 @@ exactly as today.
 
 ## Work breakdown
 
-### A. Batch DAG edges (`Tasks/repo`, `Tasks/services`)
+### A. Batch DAG edges (`Tasks/repo`, `Tasks/services`) — DONE
 
 Extend `createTasksBatch` task input with **intra-batch references**:
 
@@ -66,6 +66,10 @@ Extend `createTasksBatch` task input with **intra-batch references**:
   `createEntityBatch` returns saved tasks, indexes map to real ids and merge
   with `dependsOnTaskIds` into one dependency insert;
 - `TaskService.createTasksBatch` passes the field through unchanged.
+
+Implemented as specified; index validation runs **before** the transaction
+starts (same guarantee — nothing persisted — without a wasted transaction).
+Error code: `TASK_BATCH_INDEX_INVALID`.
 
 ### B. Directory operations + free space (`Shared/adapters/FileSystemAdapter`) — DONE
 
@@ -261,8 +265,9 @@ Integration (in-memory DB, mocked worker manager — same harness as
 
 ## Definition of done
 
-- [ ] Pipeline DAG for 5 tasks expressible in one `createTasksBatch` call
-      (covered by a test building exactly the stage-5 shape).
+- [x] Pipeline DAG for 5 tasks expressible in one `createTasksBatch` call
+      (covered by a test building exactly the stage-5 shape — a 5-task chain
+      on existing task types; stage-5 types don't exist yet).
 - [x] `moveDirectory` / `removeDirectory` / `getFreeSpace` in
       `FileSystemAdapter` with tests, including EXDEV fallback.
 - [x] Zip extraction reports per-entry progress via `onProgress`.
