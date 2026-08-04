@@ -6,6 +6,8 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { archive } from '../archive'
 import { listContents } from '../listContents'
 
+import { buildZipWithEntryName } from './helpers/buildZipWithEntryName'
+
 describe('listContents (integration)', () => {
   let tempDir: string
   let inputDir: string
@@ -38,6 +40,28 @@ describe('listContents (integration)', () => {
 
     const entries = await listContents(zipPath)
     expect(entries).toEqual([])
+  })
+
+  it('wraps a malicious archive (zip-slip entry name) into ZIP_LIST_CONTENTS_FAILED', async () => {
+    const maliciousZip = join(tempDir, 'slip.zip')
+    await writeFile(maliciousZip, buildZipWithEntryName('../evil.txt'))
+
+    await expect(listContents(maliciousZip)).rejects.toMatchObject({
+      kind: 'AppError',
+      code: 'ZIP_LIST_CONTENTS_FAILED',
+      details: { archivePath: maliciousZip }
+    })
+  })
+
+  it('wraps a corrupt (non-zip) file into ZIP_LIST_CONTENTS_FAILED', async () => {
+    const corruptZip = join(tempDir, 'corrupt.zip')
+    await writeFile(corruptZip, 'this is not a zip archive')
+
+    await expect(listContents(corruptZip)).rejects.toMatchObject({
+      kind: 'AppError',
+      code: 'ZIP_LIST_CONTENTS_FAILED',
+      details: { archivePath: corruptZip }
+    })
   })
 
   it('throws AppError with ZIP_LIST_CONTENTS_ABORTED when signal is already aborted', async () => {

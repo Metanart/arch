@@ -1,10 +1,12 @@
-import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { archive } from '../archive'
 import { extract } from '../extract'
+
+import { buildZipWithEntryName } from './helpers/buildZipWithEntryName'
 
 async function listTree(dirPath: string, prefix = ''): Promise<string[]> {
   const entries = await readdir(dirPath, { withFileTypes: true })
@@ -79,6 +81,36 @@ describe('extract (integration)', () => {
       code: 'ZIP_EXTRACT_ABORTED',
       details: { archivePath: zipPath, outputDirectory: outputDir }
     })
+  })
+
+  it('with onProgress: rejects a file entry escaping the output directory (zip slip)', async () => {
+    const maliciousZip = join(tempDir, 'slip-file.zip')
+    const outputDir = join(tempDir, 'out-slip', 'inner')
+    await writeFile(maliciousZip, buildZipWithEntryName('../evil.txt'))
+
+    // node-stream-zip rejects malicious names at parse; our guard is the second line
+    await expect(extract(maliciousZip, outputDir, { onProgress: vi.fn() })).rejects.toMatchObject({
+      kind: 'AppError',
+      code: 'ZIP_EXTRACT_FAILED',
+      details: { archivePath: maliciousZip, outputDirectory: outputDir }
+    })
+
+    // nothing escaped outside outputDir
+    await expect(stat(join(tempDir, 'out-slip', 'evil.txt'))).rejects.toThrow()
+  })
+
+  it('with onProgress: rejects a directory entry escaping the output directory (zip slip)', async () => {
+    const maliciousZip = join(tempDir, 'slip-dir.zip')
+    const outputDir = join(tempDir, 'out-slip', 'inner')
+    await writeFile(maliciousZip, buildZipWithEntryName('../evil-dir/'))
+
+    await expect(extract(maliciousZip, outputDir, { onProgress: vi.fn() })).rejects.toMatchObject({
+      kind: 'AppError',
+      code: 'ZIP_EXTRACT_FAILED',
+      details: { archivePath: maliciousZip, outputDirectory: outputDir }
+    })
+
+    await expect(stat(join(tempDir, 'out-slip', 'evil-dir'))).rejects.toThrow()
   })
 
   it('with onProgress: stops on abort raised from the progress callback', async () => {

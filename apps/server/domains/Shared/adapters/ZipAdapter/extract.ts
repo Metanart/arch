@@ -1,5 +1,5 @@
 import { mkdir } from 'node:fs/promises'
-import { dirname, join, resolve, sep } from 'node:path'
+import { dirname, resolve, sep } from 'node:path'
 import StreamZip from 'node-stream-zip'
 
 import { TAppContext } from '@arch/types'
@@ -11,6 +11,24 @@ const appContext: TAppContext = {
   domain: 'Global',
   layer: 'FileSystem',
   origin: 'ZipService.extract'
+}
+
+/** zip-slip guard: entry names come from the archive and must stay inside the output directory */
+function ensureEntryInsideOutput(
+  targetPath: string,
+  resolvedOutput: string,
+  archivePath: string,
+  entryName: string
+): void {
+  if (targetPath !== resolvedOutput && !targetPath.startsWith(resolvedOutput + sep)) {
+    throw new AppError<TZipServiceErrorCode, { archivePath: string; entryName: string }>({
+      ...appContext,
+      code: 'ZIP_EXTRACT_FAILED',
+      message: `ZIP entry escapes output directory: "${entryName}"`,
+      cause: new Error('Zip slip detected'),
+      details: { archivePath, entryName }
+    })
+  }
 }
 
 function createAbortedError(
@@ -71,7 +89,10 @@ export async function extract(
     const resolvedOutput = resolve(outputDirectory)
 
     for (const entry of entries) {
-      if (entry.isDirectory) await mkdir(join(outputDirectory, entry.name), { recursive: true })
+      if (!entry.isDirectory) continue
+      const targetPath = resolve(outputDirectory, entry.name)
+      ensureEntryInsideOutput(targetPath, resolvedOutput, archivePath, entry.name)
+      await mkdir(targetPath, { recursive: true })
     }
 
     let current = 0
@@ -79,16 +100,7 @@ export async function extract(
       if (options.signal?.aborted) throw createAbortedError(archivePath, outputDirectory)
 
       const targetPath = resolve(outputDirectory, entry.name)
-      // zip-slip guard: entry names come from the archive and must stay inside outputDirectory
-      if (targetPath !== resolvedOutput && !targetPath.startsWith(resolvedOutput + sep)) {
-        throw new AppError<TZipServiceErrorCode, { archivePath: string; entryName: string }>({
-          ...appContext,
-          code: 'ZIP_EXTRACT_FAILED',
-          message: `ZIP entry escapes output directory: "${entry.name}"`,
-          cause: new Error('Zip slip detected'),
-          details: { archivePath, entryName: entry.name }
-        })
-      }
+      ensureEntryInsideOutput(targetPath, resolvedOutput, archivePath, entry.name)
 
       await mkdir(dirname(targetPath), { recursive: true })
       await zip.extract(entry.name, targetPath)
@@ -97,6 +109,8 @@ export async function extract(
     }
   } catch (error) {
     if (error instanceof AppError) throw error
+    // an abort mid-entry closes the zip and surfaces as a generic error — report it as aborted
+    if (options.signal?.aborted) throw createAbortedError(archivePath, outputDirectory)
     throw new AppError<TZipServiceErrorCode, { archivePath: string; outputDirectory: string }>({
       ...appContext,
       code: 'ZIP_EXTRACT_FAILED',
@@ -106,6 +120,7 @@ export async function extract(
     })
   } finally {
     options.signal?.removeEventListener('abort', abortHandler)
-    await zip.close()
+    // a close failure must not mask the error being thrown from try/catch
+    await zip.close().catch(() => undefined)
   }
 }

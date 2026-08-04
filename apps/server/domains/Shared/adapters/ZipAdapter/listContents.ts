@@ -52,8 +52,18 @@ export async function listContents(
       .filter((entry) => !entry.isDirectory)
       .map((entry) => entry.name)
     return files
+  } catch (error) {
+    if (error instanceof AppError) throw error
+    throw new AppError<TZipServiceErrorCode, { archivePath: string }>({
+      ...appContext,
+      code: 'ZIP_LIST_CONTENTS_FAILED',
+      message: 'ZIP list contents failed',
+      cause: error instanceof Error ? error : new Error(String(error)),
+      details: { archivePath }
+    })
   } finally {
     options.signal?.removeEventListener('abort', abortHandler)
-    await zip.close()
+    // a close failure must not mask the error being thrown from try/catch
+    await zip.close().catch(() => undefined)
   }
 }

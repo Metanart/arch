@@ -15,8 +15,15 @@ vi.mock('fs/promises', async (importOriginal) => {
     ...actual,
     rename: (...args: Parameters<typeof actual.rename>): ReturnType<typeof actual.rename> =>
       renameReject.current ? Promise.reject(renameReject.current) : actual.rename(...args),
-    cp: (...args: Parameters<typeof actual.cp>): ReturnType<typeof actual.cp> =>
-      cpReject.current ? Promise.reject(cpReject.current) : actual.cp(...args),
+    // when set to reject, performs the real copy first — simulates "copied part
+    // of the tree, then failed" so cleanup of the partial destination is observable
+    cp: async (...args: Parameters<typeof actual.cp>): Promise<void> => {
+      if (cpReject.current) {
+        await actual.cp(...args)
+        throw cpReject.current
+      }
+      return actual.cp(...args)
+    },
     rm: (...args: Parameters<typeof actual.rm>): ReturnType<typeof actual.rm> =>
       rmReject.current ? Promise.reject(rmReject.current) : actual.rm(...args)
   }
@@ -96,7 +103,7 @@ describe('FileSystemAdapter.moveDirectory', () => {
       await expectDestinationTree(destination)
     })
 
-    it('throws DIR_MOVE_FALLBACK_FAILED when EXDEV copy fails', async () => {
+    it('throws DIR_MOVE_FALLBACK_FAILED when EXDEV copy fails and cleans up the partial destination', async () => {
       const source = await createSourceTree(tempDir)
       const destination = join(tempDir, 'dest')
 
@@ -108,6 +115,46 @@ describe('FileSystemAdapter.moveDirectory', () => {
         code: 'DIR_MOVE_FALLBACK_FAILED',
         details: { source, destination }
       })
+
+      // partial copy is removed, source stays intact
+      await expect(stat(destination)).rejects.toThrow()
+      expect((await stat(source)).isDirectory()).toBe(true)
+    })
+  })
+
+  describe('existing destination', () => {
+    it('throws DIR_MOVE_FAILED when destination already exists (rename path)', async () => {
+      const source = await createSourceTree(tempDir)
+      const destination = join(tempDir, 'dest')
+      await mkdir(destination, { recursive: true })
+      await writeFile(join(destination, 'pre-existing.txt'), 'keep me')
+
+      await expect(FileSystemAdapter.moveDirectory(source, destination)).rejects.toMatchObject({
+        kind: 'AppError',
+        code: 'DIR_MOVE_FAILED',
+        details: { source, destination }
+      })
+
+      // pre-existing destination content is untouched
+      expect(await readFile(join(destination, 'pre-existing.txt'), 'utf-8')).toBe('keep me')
+    })
+
+    it('throws DIR_MOVE_FAILED when destination exists on the EXDEV path too (no silent merge)', async () => {
+      const source = await createSourceTree(tempDir)
+      const destination = join(tempDir, 'dest')
+      await mkdir(destination, { recursive: true })
+      await writeFile(join(destination, 'pre-existing.txt'), 'keep me')
+
+      renameReject.current = { code: 'EXDEV' }
+
+      await expect(FileSystemAdapter.moveDirectory(source, destination)).rejects.toMatchObject({
+        kind: 'AppError',
+        code: 'DIR_MOVE_FAILED',
+        details: { source, destination }
+      })
+
+      expect(await readFile(join(destination, 'pre-existing.txt'), 'utf-8')).toBe('keep me')
+      expect((await stat(source)).isDirectory()).toBe(true)
     })
   })
 

@@ -195,6 +195,22 @@ async function moveFile(source: string, destination: string): Promise<boolean> {
 }
 
 async function moveDirectory(source: string, destination: string): Promise<boolean> {
+  // Uniform overwrite semantics for both paths: rename fails on an existing
+  // destination while recursive cp would silently merge into it — forbid up front
+  const destinationExists = await lstat(destination).then(
+    () => true,
+    () => false
+  )
+  if (destinationExists) {
+    throw new AppError<TFileSystemErrorCode, { source: string; destination: string }>({
+      ...appContext,
+      code: 'DIR_MOVE_FAILED',
+      message: `Failed to move directory "${source}" → "${destination}": destination already exists`,
+      cause: new Error('Destination already exists'),
+      details: { source, destination }
+    })
+  }
+
   try {
     await rename(source, destination)
     return true
@@ -216,7 +232,7 @@ async function moveDirectory(source: string, destination: string): Promise<boole
     // EXDEV: fallback recursive copy + remove of the source (remove failure
     // after successful copy must not be reported as success)
     try {
-      await cp(source, destination, { recursive: true })
+      await cp(source, destination, { recursive: true, force: false, errorOnExist: true })
       try {
         await rm(source, { recursive: true, force: true })
       } catch (removeError: unknown) {
@@ -237,6 +253,10 @@ async function moveDirectory(source: string, destination: string): Promise<boole
       if (fallbackError instanceof AppError) {
         throw fallbackError
       }
+
+      // copy failed midway: the destination did not exist before us (checked above),
+      // so the partial tree is ours — clean it up best-effort
+      await rm(destination, { recursive: true, force: true }).catch(() => undefined)
 
       const message = `Failed to move directory "${source}" → "${destination}" via copy+remove: ${getMessageFromError(
         fallbackError
