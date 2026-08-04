@@ -22,11 +22,14 @@ export type TTasksOrchestratorOptions = {
   heartbeatIntervalMs?: number
   /** Идентификатор владельца задач в БД */
   workerId?: string
+  /** Минимальный интервал записи числового прогресса в БД (смена step пишется всегда) */
+  progressWriteIntervalMs?: number
 }
 
 const DEFAULT_POLL_INTERVAL_MS = 1_000
 const DEFAULT_LEASE_DURATION_MS = 60_000
 const DEFAULT_HEARTBEAT_INTERVAL_MS = 20_000
+const DEFAULT_PROGRESS_WRITE_INTERVAL_MS = 300
 
 /**
  * Семантика исполнения — at-least-once: при graceful stop незавершённые
@@ -57,6 +60,7 @@ export class TasksOrchestrator implements ITasksOrchestrator {
   private readonly pollIntervalMs: number
   private readonly leaseDurationMs: number
   private readonly heartbeatIntervalMs: number
+  private readonly progressWriteIntervalMs: number
   private readonly workerId: string
 
   private pollTimer: NodeJS.Timeout | null = null
@@ -66,6 +70,11 @@ export class TasksOrchestrator implements ITasksOrchestrator {
   private scheduleRequested = false
   private started = false
   private handlersRegistered = false
+  /** Троттлинг записи прогресса: taskId -> { когда писали, последний записанный step } */
+  private readonly progressWriteState = new Map<
+    string,
+    { lastWriteMs: number; lastStep?: string }
+  >()
 
   constructor(
     private readonly taskService: ITaskService,
@@ -76,6 +85,8 @@ export class TasksOrchestrator implements ITasksOrchestrator {
     this.pollIntervalMs = options.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS
     this.leaseDurationMs = options.leaseDurationMs ?? DEFAULT_LEASE_DURATION_MS
     this.heartbeatIntervalMs = options.heartbeatIntervalMs ?? DEFAULT_HEARTBEAT_INTERVAL_MS
+    this.progressWriteIntervalMs =
+      options.progressWriteIntervalMs ?? DEFAULT_PROGRESS_WRITE_INTERVAL_MS
     // Осознанный компромисс: один workerId на все in-flight задачи. Если lease
     // истечёт у ещё исполняющейся задачи и её переполучит этот же процесс,
     // ownership-check не отличит «зомби»-исполнение от нового — завершение зомби
@@ -103,6 +114,7 @@ export class TasksOrchestrator implements ITasksOrchestrator {
       this.workerManager.onTaskFailed(async (event) =>
         this.handleTaskFailed(event.taskId, event.error)
       )
+      this.workerManager.onTaskProgress(async (event) => this.handleTaskProgress(event))
     }
 
     this.started = true
@@ -128,6 +140,7 @@ export class TasksOrchestrator implements ITasksOrchestrator {
 
     const inFlightSnapshot = Array.from(this.inFlightTaskIds)
     this.inFlightTaskIds.clear()
+    this.progressWriteState.clear()
 
     await this.workerManager.stop()
 
@@ -221,8 +234,54 @@ export class TasksOrchestrator implements ITasksOrchestrator {
     }
   }
 
+  /**
+   * Запись прогресса с троттлингом: числовой прогресс — не чаще
+   * progressWriteIntervalMs на задачу, смена step — немедленно (чекпоинт)
+   */
+  private async handleTaskProgress(event: {
+    taskId: string
+    step?: string
+    progressCurrent?: number
+    progressTotal?: number
+  }): Promise<void> {
+    if (!this.started) return
+    const state = this.progressWriteState.get(event.taskId)
+    const nowMs = Date.now()
+    const stepChanged = event.step !== undefined && event.step !== state?.lastStep
+    // Drop-throttling: событие теряется, а не откладывается. Финальный числовой
+    // прогресс перед самым завершением может не записаться — приемлемо,
+    // завершение задачи тут же его перекрывает
+    if (!stepChanged && state && nowMs - state.lastWriteMs < this.progressWriteIntervalMs) return
+    // Состояние фиксируем ДО await — иначе конкурирующие события одной задачи
+    // просочатся мимо троттлинга, пока первый write в полёте
+    this.progressWriteState.set(event.taskId, {
+      lastWriteMs: nowMs,
+      lastStep: event.step ?? state?.lastStep
+    })
+    try {
+      await this.taskService.updateTaskProgress({
+        taskId: event.taskId,
+        workerId: this.workerId,
+        now: new Date(),
+        leaseDurationMs: this.leaseDurationMs,
+        step: event.step,
+        progressCurrent: event.progressCurrent,
+        progressTotal: event.progressTotal
+      })
+    } catch (error) {
+      // Прогресс отменённой/переотданной задачи не пишем — это штатно
+      if (!isTaskOwnershipError(error)) {
+        // Запись не удалась, а состояние уже зафиксировано как «записано» —
+        // сбрасываем, чтобы повтор того же step не был съеден троттлингом
+        this.progressWriteState.delete(event.taskId)
+        logger.warn('Progress write failed for task', event.taskId, error)
+      }
+    }
+  }
+
   private async handleTaskCompleted(taskId: string): Promise<void> {
     this.inFlightTaskIds.delete(taskId)
+    this.progressWriteState.delete(taskId)
     if (!this.started) return
     try {
       // event.result сознательно не сохраняется: персист результатов появится
@@ -242,6 +301,7 @@ export class TasksOrchestrator implements ITasksOrchestrator {
 
   private async handleTaskFailed(taskId: string, error: Error): Promise<void> {
     this.inFlightTaskIds.delete(taskId)
+    this.progressWriteState.delete(taskId)
     if (!this.started) return
     try {
       await this.taskService.failTask({

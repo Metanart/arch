@@ -4,13 +4,25 @@ import { TASK_TYPE } from '@arch/contracts'
 
 import { FileSystemAdapter } from '@/Shared/adapters'
 
-import type { TTaskWorkerRequest, TTaskWorkerResponse } from './types'
+import type { TTaskWorkerProgressMessage, TTaskWorkerRequest, TTaskWorkerResponse } from './types'
 
 if (parentPort === null) {
   throw new Error('This file must be run as a worker thread')
 }
 
 const MESSAGE_PORT: MessagePort = parentPort
+
+/**
+ * Сообщить прогресс исполняющейся задачи (можно звать сколько угодно раз).
+ * Исполнители задач конвейера начнут пользоваться этим на этапе 5.
+ */
+export function emitProgress(
+  requestId: number,
+  payload: TTaskWorkerProgressMessage['payload']
+): void {
+  const progressMessage: TTaskWorkerProgressMessage = { requestId, type: 'progress', payload }
+  MESSAGE_PORT.postMessage(progressMessage)
+}
 
 function multiply(num: number): number {
   if (typeof num !== 'number') {

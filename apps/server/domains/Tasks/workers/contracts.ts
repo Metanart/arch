@@ -10,6 +10,20 @@ type TErrorResponse = {
   }
 }
 
+/**
+ * Промежуточное сообщение о прогрессе: в отличие от response,
+ * не завершает запрос — их может быть сколько угодно
+ */
+export type TTaskWorkerProgressMessage = {
+  requestId: number
+  type: 'progress'
+  payload: {
+    step?: string
+    progressCurrent?: number
+    progressTotal?: number
+  }
+}
+
 type TBaseResponse<GType extends TTaskType, GResponsePayload> = {
   requestId: number
   type: GType

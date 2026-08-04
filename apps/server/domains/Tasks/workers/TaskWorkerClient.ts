@@ -8,7 +8,13 @@ import { AppError, createLogger, isNumber, isObject, isString } from '@arch/util
 
 import { createDeferredPromise } from '@/Shared/utils'
 
-import { TTaskWorkerRequestByType, TTaskWorkerResponse, TTaskWorkerResponseByType } from './types'
+import {
+  TTaskWorkerProgressEvent,
+  TTaskWorkerProgressMessage,
+  TTaskWorkerRequestByType,
+  TTaskWorkerResponse,
+  TTaskWorkerResponseByType
+} from './types'
 
 const appContext: TAppContext = { domain: 'Tasks', layer: 'Worker', origin: 'TaskWorkerClient' }
 
@@ -41,6 +47,7 @@ export class TaskWorkerClient {
   private pendingRequests = new Map<number, TPendingRequest<TTaskType>>()
   private lastRequestId: number = 0
   private worker: Worker | null = null
+  private progressHandlers: Array<(event: TTaskWorkerProgressEvent) => void> = []
 
   constructor() {
     this.isTerminated = false
@@ -175,8 +182,54 @@ export class TaskWorkerClient {
     )
   }
 
+  /**
+   * Подписка на промежуточные progress-сообщения воркера
+   */
+  public onProgress(handler: (event: TTaskWorkerProgressEvent) => void): void {
+    this.progressHandlers.push(handler)
+  }
+
+  private isProgressMessage(message: unknown): message is TTaskWorkerProgressMessage {
+    return (
+      isObject(message) &&
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      isNumber((message as any).requestId) &&
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      (message as any).type === 'progress' &&
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      isObject((message as any).payload)
+    )
+  }
+
+  private emitProgress(message: TTaskWorkerProgressMessage): void {
+    // Прогресс завершённого/отменённого запроса не транслируем: «хвостовое»
+    // сообщение неряшливого исполнителя иначе припишется следующей задаче
+    // этого воркера и сбросит её watchdog
+    if (!this.pendingRequests.has(message.requestId)) return
+    // Поля payload пришли из другого треда — доверяем только после проверки типов
+    const payload = message.payload
+    const event: TTaskWorkerProgressEvent = {
+      requestId: message.requestId,
+      step: isString(payload.step) ? payload.step : undefined,
+      progressCurrent: isNumber(payload.progressCurrent) ? payload.progressCurrent : undefined,
+      progressTotal: isNumber(payload.progressTotal) ? payload.progressTotal : undefined
+    }
+    for (const handler of this.progressHandlers) {
+      try {
+        handler(event)
+      } catch (error) {
+        logger.error('Progress handler failed', error)
+      }
+    }
+  }
+
   private handleWorkerResponse(message: unknown) {
     // @TODO: Add ZOD schema validation for the response
+
+    if (this.isProgressMessage(message)) {
+      this.emitProgress(message)
+      return
+    }
 
     if (!this.isValidResponse(message)) {
       logger.error('Worker response is not valid', message)

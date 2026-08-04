@@ -96,6 +96,20 @@ export interface ITaskService {
 
   completeTask(input: { taskId: string; workerId: string; finishedAt: Date }): Promise<void>
 
+  /**
+   * Обновить прогресс исполняющейся задачи. Заодно продлевает lease:
+   * активно прогрессирующая задача не может потерять аренду.
+   */
+  updateTaskProgress(input: {
+    taskId: string
+    workerId: string
+    now: Date
+    leaseDurationMs: number
+    step?: string
+    progressCurrent?: number
+    progressTotal?: number
+  }): Promise<void>
+
   failTask(input: { taskId: string; workerId: string; error: string; now: Date }): Promise<void>
 
   pauseTask(taskId: string): Promise<void>
@@ -205,6 +219,24 @@ export class TaskService implements ITaskService {
   }): Promise<void> {
     const updated = await TaskRepo.updateIfOwnedAndRunning(input.taskId, input.workerId, {
       leaseUntil: new Date(input.now.getTime() + input.leaseDurationMs)
+    })
+    if (!updated) await throwOwnershipError(input.taskId, input.workerId)
+  }
+
+  async updateTaskProgress(input: {
+    taskId: string
+    workerId: string
+    now: Date
+    leaseDurationMs: number
+    step?: string
+    progressCurrent?: number
+    progressTotal?: number
+  }): Promise<void> {
+    const updated = await TaskRepo.updateIfOwnedAndRunning(input.taskId, input.workerId, {
+      leaseUntil: new Date(input.now.getTime() + input.leaseDurationMs),
+      ...(input.step !== undefined ? { step: input.step } : {}),
+      ...(input.progressCurrent !== undefined ? { progressCurrent: input.progressCurrent } : {}),
+      ...(input.progressTotal !== undefined ? { progressTotal: input.progressTotal } : {})
     })
     if (!updated) await throwOwnershipError(input.taskId, input.workerId)
   }

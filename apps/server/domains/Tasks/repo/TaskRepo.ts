@@ -93,7 +93,16 @@ async function updateIfOwnedAndRunning(
   patch: Partial<
     Pick<
       TaskEntity,
-      'status' | 'takenBy' | 'leaseUntil' | 'attempts' | 'nextRunAt' | 'finishedAt' | 'errorMessage'
+      | 'status'
+      | 'takenBy'
+      | 'leaseUntil'
+      | 'attempts'
+      | 'nextRunAt'
+      | 'finishedAt'
+      | 'errorMessage'
+      | 'step'
+      | 'progressCurrent'
+      | 'progressTotal'
     >
   >
 ): Promise<boolean> {

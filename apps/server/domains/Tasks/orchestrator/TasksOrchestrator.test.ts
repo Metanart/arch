@@ -23,6 +23,12 @@ type TCompletedHandler = (event: {
   durationMs: number
 }) => Promise<void>
 type TFailedHandler = (event: { taskId: string; error: Error; durationMs: number }) => Promise<void>
+type TProgressHandler = (event: {
+  taskId: string
+  step?: string
+  progressCurrent?: number
+  progressTotal?: number
+}) => Promise<void>
 
 /**
  * Управляемый мок пула воркеров: задачи «исполняются», пока тест
@@ -34,6 +40,7 @@ class MockWorkerManager implements ITaskWorkerManager {
   private startedFlag = false
   private completedHandlers: TCompletedHandler[] = []
   private failedHandlers: TFailedHandler[] = []
+  private progressHandlers: TProgressHandler[] = []
 
   constructor(private readonly maxWorkers: number) {}
 
@@ -73,8 +80,17 @@ class MockWorkerManager implements ITaskWorkerManager {
     this.failedHandlers.push(handler)
   }
 
-  onTaskProgress(): void {
-    // прогресс появится на этапе 4
+  onTaskProgress(handler: TProgressHandler): void {
+    this.progressHandlers.push(handler)
+  }
+
+  async emitTaskProgress(
+    taskId: string,
+    payload: { step?: string; progressCurrent?: number; progressTotal?: number }
+  ): Promise<void> {
+    for (const handler of this.progressHandlers) {
+      await handler({ taskId, ...payload })
+    }
   }
 
   async resolveTask(taskId: string, result?: unknown): Promise<void> {
@@ -110,6 +126,7 @@ describe('TasksOrchestrator', () => {
       pollIntervalMs?: number
       heartbeatIntervalMs?: number
       leaseDurationMs?: number
+      progressWriteIntervalMs?: number
     } = {}
   ): TasksOrchestrator {
     workerManager = new MockWorkerManager(maxWorkers)
@@ -117,6 +134,7 @@ describe('TasksOrchestrator', () => {
       pollIntervalMs: options.pollIntervalMs ?? 50,
       heartbeatIntervalMs: options.heartbeatIntervalMs ?? 60_000,
       leaseDurationMs: options.leaseDurationMs ?? 60_000,
+      progressWriteIntervalMs: options.progressWriteIntervalMs,
       workerId: 'orchestrator:test'
     })
     return orchestrator
@@ -367,6 +385,56 @@ describe('TasksOrchestrator', () => {
     await vi.waitFor(() => expect(workerManager.dispatchedIds()).toContain(task.id), {
       timeout: 2000
     })
+  })
+
+  it('persists progress with throttling; step changes bypass the throttle', async () => {
+    const task = await createTask({})
+    await makeOrchestrator(1, { progressWriteIntervalMs: 200 }).start()
+    await vi.waitFor(() => expect(workerManager.dispatchedIds()).toContain(task.id), {
+      timeout: 2000
+    })
+
+    // Первое событие со step — пишется сразу
+    await workerManager.emitTaskProgress(task.id, {
+      step: 'extract',
+      progressCurrent: 1,
+      progressTotal: 10
+    })
+    let reloaded = await taskService.getTaskById(task.id)
+    expect(reloaded?.step).toBe('extract')
+    expect(reloaded?.progressCurrent).toBe(1)
+
+    // Числовой прогресс сразу за ним — съедается троттлингом
+    await workerManager.emitTaskProgress(task.id, { progressCurrent: 5 })
+    reloaded = await taskService.getTaskById(task.id)
+    expect(reloaded?.progressCurrent).toBe(1)
+
+    // Смена step — мимо троттлинга, немедленно
+    await workerManager.emitTaskProgress(task.id, { step: 'normalize' })
+    reloaded = await taskService.getTaskById(task.id)
+    expect(reloaded?.step).toBe('normalize')
+
+    // После истечения интервала числовой прогресс снова пишется
+    await new Promise((resolve) => setTimeout(resolve, 250))
+    await workerManager.emitTaskProgress(task.id, { progressCurrent: 9 })
+    reloaded = await taskService.getTaskById(task.id)
+    expect(reloaded?.progressCurrent).toBe(9)
+  })
+
+  it('silently drops progress of a task canceled mid-flight', async () => {
+    const task = await createTask({})
+    await makeOrchestrator(1).start()
+    await vi.waitFor(() => expect(workerManager.dispatchedIds()).toContain(task.id), {
+      timeout: 2000
+    })
+
+    await taskService.cancelTask(task.id)
+    await workerManager.emitTaskProgress(task.id, { step: 'extract', progressCurrent: 5 })
+
+    const reloaded = await taskService.getTaskById(task.id)
+    expect(reloaded?.status).toBe(STATUS.CANCELED)
+    expect(reloaded?.step).toBeNull()
+    expect(reloaded?.progressCurrent).toBe(0)
   })
 
   it('does not double-handle events after a stop/start cycle', async () => {

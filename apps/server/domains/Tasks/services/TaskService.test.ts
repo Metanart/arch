@@ -270,6 +270,66 @@ describe('TaskService', () => {
     })
   })
 
+  describe('updateTaskProgress', () => {
+    it('writes progress fields and extends the lease', async () => {
+      const task = await service.createTask({
+        workflowId: workflow.id,
+        type: TASK_TYPE.EXTRACT_ARCHIVE,
+        payload: {}
+      })
+      await service.claimNextRunnableTask({
+        workerId: WORKER_ID,
+        now: new Date(),
+        leaseDurationMs: LEASE_MS
+      })
+
+      const progressAt = new Date(Date.now() + 5_000)
+      await service.updateTaskProgress({
+        taskId: task.id,
+        workerId: WORKER_ID,
+        now: progressAt,
+        leaseDurationMs: LEASE_MS,
+        step: 'extract',
+        progressCurrent: 42,
+        progressTotal: 100
+      })
+
+      const reloaded = await service.getTaskById(task.id)
+      expect(reloaded?.step).toBe('extract')
+      expect(reloaded?.progressCurrent).toBe(42)
+      expect(reloaded?.progressTotal).toBe(100)
+      expect(reloaded?.leaseUntil?.getTime()).toBe(progressAt.getTime() + LEASE_MS)
+    })
+
+    it('refuses to write progress for a canceled task', async () => {
+      const task = await service.createTask({
+        workflowId: workflow.id,
+        type: TASK_TYPE.EXTRACT_ARCHIVE,
+        payload: {}
+      })
+      await service.claimNextRunnableTask({
+        workerId: WORKER_ID,
+        now: new Date(),
+        leaseDurationMs: LEASE_MS
+      })
+      await service.cancelTask(task.id)
+
+      await expect(
+        service.updateTaskProgress({
+          taskId: task.id,
+          workerId: WORKER_ID,
+          now: new Date(),
+          leaseDurationMs: LEASE_MS,
+          progressCurrent: 5
+        })
+      ).rejects.toThrow()
+
+      const reloaded = await service.getTaskById(task.id)
+      expect(reloaded?.status).toBe(STATUS.CANCELED)
+      expect(reloaded?.progressCurrent).toBe(0)
+    })
+  })
+
   describe('completeTask', () => {
     it('does not clobber a cancel that landed while the task was executing', async () => {
       const task = await service.createTask({

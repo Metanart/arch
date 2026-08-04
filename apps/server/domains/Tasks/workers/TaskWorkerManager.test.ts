@@ -4,14 +4,27 @@ import { TASK_TYPE } from '@arch/contracts'
 
 import { TaskWorkerManager } from './TaskWorkerManager'
 
+type TProgressEmitter = (event: {
+  requestId: number
+  step?: string
+  progressCurrent?: number
+  progressTotal?: number
+}) => void
+
 const mockSendRequest = vi.hoisted(() => vi.fn())
 const mockTerminate = vi.hoisted(() => vi.fn())
 const mockConstructor = vi.hoisted(() => vi.fn())
+// Прогресс-колбэки, зарегистрированные менеджером — по одному на воркера,
+// в порядке создания воркеров
+const progressEmitters = vi.hoisted(() => [] as TProgressEmitter[])
 
 vi.mock('./TaskWorkerClient', () => {
   class MockTaskWorkerClient {
     sendRequest = mockSendRequest
     terminate = mockTerminate
+    onProgress = (handler: TProgressEmitter) => {
+      progressEmitters.push(handler)
+    }
     constructor() {
       mockConstructor()
     }
@@ -25,6 +38,7 @@ describe('TaskWorkerManager', () => {
 
   beforeEach(() => {
     vi.clearAllMocks()
+    progressEmitters.length = 0
     mockTerminate.mockResolvedValue(undefined)
     manager = new TaskWorkerManager({ maxWorkers })
   })
@@ -190,6 +204,78 @@ describe('TaskWorkerManager', () => {
         manager.executeTask({ taskId: 't0', type: TASK_TYPE.MULTIPLY, payload: { value: 1 } })
       ).toBe(false)
       expect(mockSendRequest).not.toHaveBeenCalled()
+    })
+  })
+
+  describe('progress', () => {
+    it('correlates worker progress to the running taskId and emits onTaskProgress', async () => {
+      await manager.start()
+      const progress = vi.fn().mockResolvedValue(undefined)
+      manager.onTaskProgress(progress)
+
+      mockSendRequest.mockReturnValueOnce(new Promise(() => null))
+      manager.executeTask({ taskId: 'p1', type: TASK_TYPE.MULTIPLY, payload: { value: 1 } })
+
+      // Первый диспатч уходит первому воркеру — его эмиттер под индексом 0
+      progressEmitters[0]!({ requestId: 0, step: 'unpack', progressCurrent: 3, progressTotal: 10 })
+
+      await vi.waitFor(
+        () => {
+          expect(progress).toHaveBeenCalledWith({
+            taskId: 'p1',
+            step: 'unpack',
+            progressCurrent: 3,
+            progressTotal: 10
+          })
+        },
+        { timeout: 500 }
+      )
+    })
+
+    it('ignores progress from an idle worker', async () => {
+      await manager.start()
+      const progress = vi.fn().mockResolvedValue(undefined)
+      manager.onTaskProgress(progress)
+
+      // Никто не занят — прогресс не с чем коррелировать
+      progressEmitters[1]!({ requestId: 0, step: 'unpack' })
+
+      await new Promise((resolve) => setTimeout(resolve, 30))
+      expect(progress).not.toHaveBeenCalled()
+    })
+
+    it('resets the watchdog on progress: a slow but alive task survives, a silent one dies', async () => {
+      // Широкие тайминги (200/50), чтобы event-loop-фризы на нагруженном
+      // CI-раннере не роняли тест ложно
+      const watchdogManager = new TaskWorkerManager({ maxWorkers: 1, taskTimeoutMs: 200 })
+      await watchdogManager.start()
+      const failed = vi.fn().mockResolvedValue(undefined)
+      watchdogManager.onTaskFailed(failed)
+
+      mockSendRequest.mockReturnValueOnce(new Promise(() => null))
+      watchdogManager.executeTask({
+        taskId: 'slow',
+        type: TASK_TYPE.MULTIPLY,
+        payload: { value: 1 }
+      })
+
+      // Шлём прогресс каждые 50мс — задача живёт заметно дольше taskTimeoutMs
+      const progressInterval = setInterval(() => {
+        progressEmitters[0]!({ requestId: 0, progressCurrent: 1 })
+      }, 50)
+      await new Promise((resolve) => setTimeout(resolve, 600))
+      expect(failed).not.toHaveBeenCalled()
+
+      // Замолчали — watchdog добивает
+      clearInterval(progressInterval)
+      await vi.waitFor(
+        () => {
+          expect(failed).toHaveBeenCalledWith(expect.objectContaining({ taskId: 'slow' }))
+        },
+        { timeout: 1000 }
+      )
+
+      await watchdogManager.stop()
     })
   })
 

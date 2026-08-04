@@ -110,8 +110,39 @@ export class TaskWorkerManager implements ITaskWorkerManager {
 
   async start(): Promise<void> {
     if (this.started) return
-    this.workers = Array.from({ length: this.maxWorkers }, () => new TaskWorkerClient())
+    this.workers = Array.from({ length: this.maxWorkers }, () => this.createWorkerClient())
     this.started = true
+  }
+
+  private createWorkerClient(): TaskWorkerClient {
+    const worker = new TaskWorkerClient()
+    worker.onProgress((event) => this.handleWorkerProgress(worker, event))
+    return worker
+  }
+
+  /**
+   * Прогресс воркера: сбросить watchdog (живая задача — не зависшая,
+   * даже если медленная) и транслировать событие наружу с taskId
+   */
+  private handleWorkerProgress(
+    worker: TaskWorkerClient,
+    event: { step?: string; progressCurrent?: number; progressTotal?: number }
+  ): void {
+    const entry = this.busy.get(worker)
+    if (!entry) return
+    if (entry.watchdogId) {
+      clearTimeout(entry.watchdogId)
+      entry.watchdogId =
+        this.taskTimeoutMs > 0
+          ? setTimeout(() => this.handleTaskTimeout(worker), this.taskTimeoutMs)
+          : null
+    }
+    this.emitProgress({
+      taskId: entry.taskId,
+      step: event.step,
+      progressCurrent: event.progressCurrent,
+      progressTotal: event.progressTotal
+    })
   }
 
   async stop(): Promise<void> {
@@ -226,7 +257,7 @@ export class TaskWorkerManager implements ITaskWorkerManager {
     this.busy.delete(worker)
     // Зависший воркер терминируем и заменяем свежим, чтобы пул не деградировал
     const workerIndex = this.workers.indexOf(worker)
-    if (workerIndex >= 0) this.workers[workerIndex] = new TaskWorkerClient()
+    if (workerIndex >= 0) this.workers[workerIndex] = this.createWorkerClient()
     void worker.terminate().catch(() => null)
     this.emitFailed({
       taskId: entry.taskId,
@@ -243,6 +274,17 @@ export class TaskWorkerManager implements ITaskWorkerManager {
 
   private emitFailed(event: { taskId: string; error: Error; durationMs: number }): void {
     for (const h of this.failedHandlers) {
+      h(event).catch(() => null)
+    }
+  }
+
+  private emitProgress(event: {
+    taskId: string
+    step?: string
+    progressCurrent?: number
+    progressTotal?: number
+  }): void {
+    for (const h of this.progressHandlers) {
       h(event).catch(() => null)
     }
   }
