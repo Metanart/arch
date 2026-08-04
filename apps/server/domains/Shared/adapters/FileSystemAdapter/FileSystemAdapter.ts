@@ -1,5 +1,17 @@
 import { constants } from 'fs'
-import { access, copyFile, lstat, mkdir, rename, stat, unlink, writeFile } from 'fs/promises'
+import {
+  access,
+  copyFile,
+  cp,
+  lstat,
+  mkdir,
+  rename,
+  rm,
+  stat,
+  statfs,
+  unlink,
+  writeFile
+} from 'fs/promises'
 import { join } from 'path'
 
 import { TAppContext } from '@arch/types'
@@ -182,6 +194,101 @@ async function moveFile(source: string, destination: string): Promise<boolean> {
   }
 }
 
+async function moveDirectory(source: string, destination: string): Promise<boolean> {
+  try {
+    await rename(source, destination)
+    return true
+  } catch (error: unknown) {
+    const errorCode = isErrnoException(error) ? error.code : undefined
+
+    if (errorCode !== 'EXDEV') {
+      const message = `Failed to move directory "${source}" → "${destination}": ${getMessageFromError(error)}`
+
+      throw new AppError<TFileSystemErrorCode, { source: string; destination: string }>({
+        ...appContext,
+        code: 'DIR_MOVE_FAILED',
+        message,
+        cause: error,
+        details: { source, destination }
+      })
+    }
+
+    // EXDEV: fallback recursive copy + remove of the source (remove failure
+    // after successful copy must not be reported as success)
+    try {
+      await cp(source, destination, { recursive: true })
+      try {
+        await rm(source, { recursive: true, force: true })
+      } catch (removeError: unknown) {
+        const message = `Failed to remove source after copy "${source}" → "${destination}": ${getMessageFromError(
+          removeError
+        )}`
+
+        throw new AppError<TFileSystemErrorCode, { source: string; destination: string }>({
+          ...appContext,
+          code: 'DIR_MOVE_FALLBACK_FAILED',
+          message,
+          cause: removeError,
+          details: { source, destination }
+        })
+      }
+      return true
+    } catch (fallbackError: unknown) {
+      if (fallbackError instanceof AppError) {
+        throw fallbackError
+      }
+
+      const message = `Failed to move directory "${source}" → "${destination}" via copy+remove: ${getMessageFromError(
+        fallbackError
+      )}`
+
+      throw new AppError<TFileSystemErrorCode, { source: string; destination: string }>({
+        ...appContext,
+        code: 'DIR_MOVE_FALLBACK_FAILED',
+        message,
+        cause: fallbackError,
+        details: { source, destination }
+      })
+    }
+  }
+}
+
+/** Missing directory counts as success — CLEANUP_TEMP relies on idempotent removal */
+async function removeDirectory(dirPath: string): Promise<boolean> {
+  try {
+    await rm(dirPath, { recursive: true, force: true })
+    return true
+  } catch (error: unknown) {
+    const message = `Failed to remove directory "${dirPath}": ${getMessageFromError(error)}`
+
+    throw new AppError<TFileSystemErrorCode, { dirPath: string }>({
+      ...appContext,
+      code: 'DIR_REMOVE_FAILED',
+      message,
+      cause: error,
+      details: { dirPath }
+    })
+  }
+}
+
+/** Available bytes on the volume containing dirPath (best-effort, see statfs caveats) */
+async function getFreeSpace(dirPath: string): Promise<number> {
+  try {
+    const stats = await statfs(dirPath)
+    return stats.bavail * stats.bsize
+  } catch (error: unknown) {
+    const message = `Failed to get free space for "${dirPath}": ${getMessageFromError(error)}`
+
+    throw new AppError<TFileSystemErrorCode, { dirPath: string }>({
+      ...appContext,
+      code: 'FREE_SPACE_FAILED',
+      message,
+      cause: error,
+      details: { dirPath }
+    })
+  }
+}
+
 export const FileSystemAdapter = {
   checkFileExists,
   checkDirectoryExists,
@@ -195,5 +302,8 @@ export const FileSystemAdapter = {
   createDir,
   createFile,
   deleteFile,
-  moveFile
+  moveFile,
+  moveDirectory,
+  removeDirectory,
+  getFreeSpace
 }

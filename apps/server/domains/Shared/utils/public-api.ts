@@ -1,3 +1,5 @@
 export { createDeferredPromise } from './createDeferredPromise'
 export { getDefaultAppPaths } from './getDefaultAppPaths'
 export { normalizeError } from './normalize-error/normalizeError'
+export { normalizeFsPath } from './path/normalizeFsPath'
+export { toPathKey } from './path/toPathKey'
