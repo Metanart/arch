@@ -8,10 +8,6 @@ export default defineConfig({
   resolve: {
     alias: [
       {
-        find: /^@domains\/(.+)$/,
-        replacement: resolve(__dirname, 'apps/server/domains/$1/public-api.ts')
-      },
-      {
         find: /^@\/(.+)$/,
         replacement: resolve(__dirname, 'apps/server/domains/$1/public-api.ts')
       }
