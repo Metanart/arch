@@ -1,0 +1,52 @@
+name: PR Quality
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  ci:
+    name: ci
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Lint
+        run: pnpm run lint
+
+      - name: Typecheck
+        run: pnpm run typecheck
+
+      # postinstall compiles better-sqlite3 for Electron's ABI; tests run on plain Node,
+      # so swap in the Node prebuilt binary (`npm rebuild` crashes in node-gyp inside the pnpm tree).
+      - name: Install better-sqlite3 binary for Node
+        working-directory: node_modules/better-sqlite3
+        run: node ../prebuild-install/bin.js
+
+      - name: Test
+        run: pnpm --filter @arch/server exec vitest run
+
+      - name: Build
+        run: pnpm run build

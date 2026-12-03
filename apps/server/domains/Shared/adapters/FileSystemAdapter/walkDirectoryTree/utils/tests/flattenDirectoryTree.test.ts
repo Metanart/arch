@@ -99,22 +99,26 @@ describe('flattenDirectoryTree', () => {
   })
 
   describe('path normalization', () => {
-    it('normalizes paths to POSIX style (backslash to forward slash)', () => {
-      const rootPath = 'C:\\project'
-      const tree = dir(
-        'C:\\project',
-        'project',
-        [file('C:\\project\\file.txt', 'file.txt')],
-        [dir('C:\\project\\subdir', 'subdir', [], [])]
-      )
+    // Backslash is a path separator only on Windows; on POSIX node:path treats it as a filename char.
+    it.runIf(process.platform === 'win32')(
+      'normalizes paths to POSIX style (backslash to forward slash)',
+      () => {
+        const rootPath = 'C:\\project'
+        const tree = dir(
+          'C:\\project',
+          'project',
+          [file('C:\\project\\file.txt', 'file.txt')],
+          [dir('C:\\project\\subdir', 'subdir', [], [])]
+        )
 
-      const result = flattenDirectoryTree(rootPath, tree)
+        const result = flattenDirectoryTree(rootPath, tree)
 
-      expect(result.dirs.every((d) => !d.includes('\\'))).toBe(true)
-      expect(result.files.every((f) => !f.includes('\\'))).toBe(true)
-      expect(result.dirs).toContain('subdir')
-      expect(result.files).toContain('file.txt')
-    })
+        expect(result.dirs.every((d) => !d.includes('\\'))).toBe(true)
+        expect(result.files.every((f) => !f.includes('\\'))).toBe(true)
+        expect(result.dirs).toContain('subdir')
+        expect(result.files).toContain('file.txt')
+      }
+    )
   })
 
   describe('edge cases', () => {
