@@ -1,4 +1,4 @@
-name: CI
+name: PR Quality
 
 on:
   pull_request:
@@ -39,8 +39,14 @@ jobs:
       - name: Typecheck
         run: pnpm run typecheck
 
+      # postinstall compiles better-sqlite3 for Electron's ABI; tests run on plain Node,
+      # so swap in the Node prebuilt binary (`npm rebuild` crashes in node-gyp inside the pnpm tree).
+      - name: Install better-sqlite3 binary for Node
+        working-directory: node_modules/better-sqlite3
+        run: node ../prebuild-install/bin.js
+
       - name: Test
-        run: pnpm --filter @arch/server test
+        run: pnpm --filter @arch/server exec vitest run
 
       - name: Build
         run: pnpm run build
